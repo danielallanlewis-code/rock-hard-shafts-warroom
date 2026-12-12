@@ -1,0 +1,11 @@
+config.json
+.streamlit/secrets.toml
+backups/
+__pycache__/
+*.pyc
+*.pyo
+*.db
+*.sqlite
+*.log
+.env
+*.bak*

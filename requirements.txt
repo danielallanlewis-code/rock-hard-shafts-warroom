@@ -1,0 +1,6 @@
+streamlit
+pandas
+numpy
+espn-api
+requests
+pytz
