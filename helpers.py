@@ -1372,7 +1372,7 @@ def render_war_room(cfg):
                         if _sim_ev > 0.3:
                             _used_fa.add(a_r["Player"])
                             _sim_g_cnt = _sim_g_cnt - (1 if _d_is_g else 0) + (1 if _a_is_g else 0)
-                            pairs.append(f"#{i+1} Drop **{d_r['Player']}** ({d_r['WarRoom_Score']} EV) ? Add **{a_r['Player']}** ({a_r['NHL']}, {a_r['WarRoom_Score']} EV, ***+{_sim_ev:.2f} Sim EV***)")
+                            pairs.append(f"#{i+1} Drop **{d_r['Player']}** ({d_r['WarRoom_Score']} EV) -> Add **{a_r['Player']}** ({a_r['NHL']}, {a_r['WarRoom_Score']} EV, ***+{_sim_ev:.2f} Sim EV***)")
                             break
                 if pairs:
                     st.success(f"🚀 **Sunday Pre-Load Queue ({rem_adds} Expiring Adds Before {puck_drop_str}):** " + " | ".join(pairs))
