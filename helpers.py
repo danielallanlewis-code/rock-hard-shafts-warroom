@@ -1851,7 +1851,7 @@ def wr_apply_wire_injury_overrides(df, wire_map=None):
             _clear_terms = ("good to go", "will return", "returns to", "in the lineup", "will play", "activated", "cleared to play", "ret ")
             _w_inj_lc = str(w_hit.get("injury", "") if w_hit else "").lower()
             _combined_wire = f"{news_lc} {_w_inj_lc}"
-            _today_wd = pd.Timestamp.now(tz="America/New_York").strftime("%A").lower()
+            from datetime import datetime as _dt; from zoneinfo import ZoneInfo as _ZI; _today_wd = _dt.now(_ZI("America/New_York")).strftime("%A").lower()
             _other_wds = [d for d in ("monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday") if d != _today_wd]
             _stale_out = ("ruled out" in _combined_wire) and any(d in _combined_wire for d in _other_wds) and (_today_wd not in _combined_wire)
             _is_cleared = any(c in _combined_wire for c in _clear_terms) or _stale_out
