@@ -1848,7 +1848,14 @@ def wr_apply_wire_injury_overrides(df, wire_map=None):
         w_hit = w_map.get(pname)
 
         if cur_st in ("", "ACTIVE", "HEALTHY", "NONE"):
-            if w_hit:
+            _clear_terms = ("good to go", "will return", "returns to", "in the lineup", "will play", "activated", "cleared to play", "ret ")
+            _w_inj_lc = str(w_hit.get("injury", "") if w_hit else "").lower()
+            _combined_wire = f"{news_lc} {_w_inj_lc}"
+            _today_wd = pd.Timestamp.now(tz="America/New_York").strftime("%A").lower()
+            _other_wds = [d for d in ("monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday") if d != _today_wd]
+            _stale_out = ("ruled out" in _combined_wire) and any(d in _combined_wire for d in _other_wds) and (_today_wd not in _combined_wire)
+            _is_cleared = any(c in _combined_wire for c in _clear_terms) or _stale_out
+            if w_hit and not _is_cleared:
                 w_st = w_hit.get("status", "DTD") or "DTD"
                 w_inj = w_hit.get("injury", "")
                 out.at[idx, "Status"] = f"{w_st} (Wire)"
@@ -1859,7 +1866,7 @@ def wr_apply_wire_injury_overrides(df, wire_map=None):
                         out.at[idx, "WarRoom_Score"] = round(float(out.at[idx, "WarRoom_Score"] or 0) * 0.72, 2)
                     except Exception:
                         pass
-            elif any(t in news_lc for t in dtd_terms):
+            elif (not _is_cleared) and any(t in news_lc for t in dtd_terms):
                 out.at[idx, "Status"] = "DTD (Wire)"
                 if "WarRoom_Score" in out.columns:
                     try:
