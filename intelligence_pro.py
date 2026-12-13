@@ -193,7 +193,7 @@ def build_ir_and_injury_advisories(roster_df: pd.DataFrame, ir_cap: int = 1) -> 
         )
         names = ", ".join(healthy_in_ir["Player"].tolist())
         alerts.append(
-            f"?? **ILLEGAL IR ROSTER:** **{names}** is now ACTIVE in your IR slot (ESPN locks adds/swaps until resolved). Action: {drop_hint} and activate **{names}**."
+            f"?? **ILLEGAL IR ROSTER:** **{names}** is no longer IR-eligible (ACTIVE/DTD) in your IR slot (ESPN locks adds/swaps until resolved). Action: {drop_hint} and activate **{names}**."
         )
 
     # 2. Active roster players newly tagged O/OUT while IR slot is already full
