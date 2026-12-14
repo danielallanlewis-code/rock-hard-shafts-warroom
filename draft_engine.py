@@ -197,6 +197,7 @@ def evaluate_draft_board(
     state: dict,
     my_team_id: int,
     cutoff_pick: int | None = None,
+    override_slot: int | None = None,
     extra_drafted_ids: set[int] | None = None,
     extra_my_ids: list[int] | None = None,
     goalie_cap: int = 4,
@@ -225,11 +226,12 @@ def evaluate_draft_board(
         my_ids.extend(extra_my_ids)
     pick_round_map = {int(p["playerId"]): int(p.get("roundId", 0)) for p in my_pick_objs if "playerId" in p}
 
-    my_slot = 1
-    for p in picks:
-        if int(p.get("roundId", 0)) == 1 and int(p.get("teamId", -1)) == int(my_team_id):
-            my_slot = int(p.get("roundPickNumber", 1))
-            break
+    my_slot = int(override_slot) if override_slot else 1
+    if not override_slot:
+        for p in picks:
+            if int(p.get("roundId", 0)) == 1 and int(p.get("teamId", -1)) == int(my_team_id):
+                my_slot = int(p.get("roundPickNumber", 1))
+                break
 
     next_overall = len(drafted_ids) + 1
     cur_round = ((next_overall - 1) // num_teams) + 1
@@ -427,23 +429,44 @@ def get_total_draft_rounds(state: dict) -> int:
     return total_slots if total_slots > 0 else 26
 
 
-def simulate_full_draft_from_here(state: dict, my_team_id: int, cutoff_pick: int, rounds: int | None = None) -> pd.DataFrame:
+def simulate_full_draft_from_here(
+    state: dict,
+    my_team_id: int,
+    cutoff_pick: int,
+    rounds: int | None = None,
+    override_slot: int | None = None,
+) -> pd.DataFrame:
     if rounds is None:
         rounds = get_total_draft_rounds(state)
     num_teams = state["num_teams"]
     picks = state["picks"]
-    my_slot = 1
-    for p in picks:
-        if int(p.get("roundId", 0)) == 1 and int(p.get("teamId", -1)) == int(my_team_id):
-            my_slot = int(p.get("roundPickNumber", 1))
-            break
 
-    active_picks = [p for p in picks if int(p.get("overallPickNumber", 0)) <= cutoff_pick]
+    my_slot = int(override_slot) if override_slot else 1
+    if not override_slot:
+        for pk in picks:
+            if int(pk.get("roundId", 0)) == 1 and int(pk.get("teamId", -1)) == int(my_team_id):
+                my_slot = int(pk.get("roundPickNumber", 1))
+                break
+
+    active_picks = [pk for pk in picks if int(pk.get("overallPickNumber", 0)) <= cutoff_pick]
+    my_real_ids = [
+        int(pk["playerId"])
+        for pk in active_picks
+        if int(pk.get("teamId", -1)) == int(my_team_id) and "playerId" in pk
+    ]
+    round_lookup = {
+        int(pk["playerId"]): int(pk.get("roundId", 1))
+        for pk in active_picks
+        if int(pk.get("teamId", -1)) == int(my_team_id) and "playerId" in pk
+    }
+
     extra_drafted: set[int] = set()
     extra_mine: list[int] = []
-    max_overall = rounds * num_teams
+    max_overall = (rounds + 2) * num_teams
 
     for ov in range(len(active_picks) + 1, max_overall + 1):
+        if len(my_real_ids) + len(extra_mine) >= rounds:
+            break
         r = ((ov - 1) // num_teams) + 1
         pick_in_r = my_slot if (r % 2 == 1) else (num_teams - my_slot + 1)
         is_mine = (ov == (r - 1) * num_teams + pick_in_r)
@@ -461,33 +484,34 @@ def simulate_full_draft_from_here(state: dict, my_team_id: int, cutoff_pick: int
                 chosen_id = int(recs.iloc[0]["playerId"])
                 extra_drafted.add(chosen_id)
                 extra_mine.append(chosen_id)
+                round_lookup[chosen_id] = min(r, rounds)
         else:
-            already = {int(p["playerId"]) for p in active_picks if "playerId" in p} | extra_drafted
+            already = {int(pk["playerId"]) for pk in active_picks if "playerId" in pk} | extra_drafted
             opp_pool = state["pool_df"][~state["pool_df"]["playerId"].isin(already)].sort_values(
                 by=["ADP", "Model_FPTS"], ascending=[True, False]
             )
             if not opp_pool.empty:
                 extra_drafted.add(int(opp_pool.iloc[0]["playerId"]))
 
-    final_res = evaluate_draft_board(
-        state,
-        my_team_id=my_team_id,
-        cutoff_pick=cutoff_pick,
-        extra_drafted_ids=extra_drafted,
-        extra_my_ids=extra_mine,
-    )
-    return final_res.get("my_roster", pd.DataFrame())
+    all_my_ids = my_real_ids + extra_mine
+    sim_df = state["pool_df"][state["pool_df"]["playerId"].isin(all_my_ids)].copy()
+    if sim_df.empty:
+        return sim_df
+    sim_df["Draft_Rd"] = sim_df["playerId"].map(round_lookup).fillna(1).astype(int)
+    return sim_df.sort_values(by=["Draft_Rd", "Model_FPTS"], ascending=[True, False]).reset_index(drop=True)
 
 
 def render_draft_war_room(cfg: dict) -> None:
     import streamlit as st
 
     st.subheader("Draft War Room (Single-Pick Concierge & Simulator)")
-    col_a, col_b, col_c = st.columns([2, 2, 1])
+    col_a, col_b, col_s, col_c = st.columns([2, 2, 1, 1])
     with col_a:
         mode = st.selectbox("Draft Source Mode", ["League Draft (Completed / Live)", "Custom Mock / League ID"], index=0)
     with col_b:
         override_id = st.text_input("ESPN League / Mock ID (optional)", value="") if mode == "Custom Mock / League ID" else ""
+    with col_s:
+        slot_choice = st.selectbox("Draft Slot", ["Auto"] + [str(i) for i in range(1, 13)], index=0)
     with col_c:
         auto_refresh = st.checkbox("Auto-Poll (10s)", value=False)
 
@@ -509,7 +533,7 @@ def render_draft_war_room(cfg: dict) -> None:
             step=1,
         )
 
-    res = evaluate_draft_board(state, my_team_id=int(cfg["team_id"]), cutoff_pick=cutoff)
+    res = evaluate_draft_board(state, my_team_id=int(cfg["team_id"]), cutoff_pick=cutoff, override_slot=(None if slot_choice == "Auto" else int(slot_choice)))
     recs = res.get("recommendations", pd.DataFrame())
     my_roster = res.get("my_roster", pd.DataFrame())
 
@@ -544,7 +568,7 @@ def render_draft_war_room(cfg: dict) -> None:
         run_sim = st.button(f"Simulate Full {tot_rds}-Rd War Room Draft")
     if run_sim:
         with st.spinner("Simulating remaining rounds using War Room #1 picks vs. ADP room..."):
-            sim_roster = simulate_full_draft_from_here(state, my_team_id=int(cfg["team_id"]), cutoff_pick=int(cutoff or 0), rounds=tot_rds)
+            sim_roster = simulate_full_draft_from_here(state, my_team_id=int(cfg["team_id"]), cutoff_pick=int(cutoff or 0), rounds=tot_rds, override_slot=(None if slot_choice == "Auto" else int(slot_choice)))
         if not sim_roster.empty:
             tot_proj = round(float(sim_roster["Model_FPTS"].sum()), 1)
             f_c = int((sim_roster["Grp"] == "F").sum())
