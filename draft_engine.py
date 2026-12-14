@@ -220,7 +220,18 @@ def evaluate_draft_board(
     if extra_drafted_ids:
         drafted_ids |= set(extra_drafted_ids)
 
-    my_pick_objs = [p for p in active_picks if int(p.get("teamId", -1)) == int(my_team_id)]
+    if override_slot:
+        my_pick_objs = []
+        for pk in active_picks:
+            ov = int(pk.get("overallPickNumber", 0))
+            if ov <= 0:
+                continue
+            r = ((ov - 1) // num_teams) + 1
+            expected_in_r = int(override_slot) if (r % 2 == 1) else (num_teams - int(override_slot) + 1)
+            if ov == (r - 1) * num_teams + expected_in_r:
+                my_pick_objs.append(pk)
+    else:
+        my_pick_objs = [p for p in active_picks if int(p.get("teamId", -1)) == int(my_team_id)]
     my_ids = [int(p["playerId"]) for p in my_pick_objs if "playerId" in p]
     if extra_my_ids:
         my_ids.extend(extra_my_ids)
@@ -514,6 +525,8 @@ def render_draft_war_room(cfg: dict) -> None:
         slot_choice = st.selectbox("Draft Slot", ["Auto"] + [str(i) for i in range(1, 13)], index=0)
     with col_c:
         auto_refresh = st.checkbox("Auto-Poll (10s)", value=False)
+        if st.button("Refresh Now"):
+            st.rerun()
 
     try:
         state = fetch_draft_state(cfg, override_league_id=override_id.strip() or None)
