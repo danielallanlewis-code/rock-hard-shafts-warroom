@@ -526,7 +526,7 @@ def render_draft_war_room(cfg: dict) -> None:
     with col_c:
         auto_refresh = st.checkbox("Auto-Poll (10s)", value=False)
         if st.button("Refresh Now"):
-            fetch_draft_state.clear()
+            st.cache_data.clear()
             st.rerun()
 
     if "wr_cpu_drafted" not in st.session_state:
