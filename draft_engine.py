@@ -412,7 +412,24 @@ def evaluate_draft_board(
     }
 
 
-def simulate_full_draft_from_here(state: dict, my_team_id: int, cutoff_pick: int, rounds: int = 16) -> pd.DataFrame:
+def get_total_draft_rounds(state: dict) -> int:
+    num_teams = max(int(state.get("num_teams", 12)), 1)
+    picks = state.get("picks", []) or []
+    if picks:
+        max_rd = max(int(pk.get("roundId", 0)) for pk in picks)
+        if max_rd > 0:
+            return max_rd
+        if len(picks) >= num_teams:
+            return len(picks) // num_teams
+    rs = state.get("roster_settings", {}) or {}
+    # Sum all active + bench slots (exclude IR slot id 8)
+    total_slots = sum(int(v) for k, v in rs.items() if str(k) != "8" and int(v) > 0)
+    return total_slots if total_slots > 0 else 26
+
+
+def simulate_full_draft_from_here(state: dict, my_team_id: int, cutoff_pick: int, rounds: int | None = None) -> pd.DataFrame:
+    if rounds is None:
+        rounds = get_total_draft_rounds(state)
     num_teams = state["num_teams"]
     picks = state["picks"]
     my_slot = 1
@@ -523,16 +540,17 @@ def render_draft_war_room(cfg: dict) -> None:
 
     c_sim1, c_sim2 = st.columns([1, 3])
     with c_sim1:
-        run_sim = st.button("Simulate Full 16-Rd War Room Draft")
+        tot_rds = get_total_draft_rounds(state)
+        run_sim = st.button(f"Simulate Full {tot_rds}-Rd War Room Draft")
     if run_sim:
         with st.spinner("Simulating remaining rounds using War Room #1 picks vs. ADP room..."):
-            sim_roster = simulate_full_draft_from_here(state, my_team_id=int(cfg["team_id"]), cutoff_pick=int(cutoff or 0), rounds=16)
+            sim_roster = simulate_full_draft_from_here(state, my_team_id=int(cfg["team_id"]), cutoff_pick=int(cutoff or 0), rounds=tot_rds)
         if not sim_roster.empty:
             tot_proj = round(float(sim_roster["Model_FPTS"].sum()), 1)
             f_c = int((sim_roster["Grp"] == "F").sum())
             d_c = int((sim_roster["Grp"] == "D").sum())
             g_c = int((sim_roster["Grp"] == "G").sum())
-            st.info(f"**Simulated 16-Round War Room Roster:** {tot_proj} Total Model FPTS | Build: {f_c} F / {d_c} D / {g_c} G")
+            st.info(f"**Simulated {tot_rds}-Round War Room Roster ({len(sim_roster)} Players):** {tot_proj} Total Model FPTS | Build: {f_c} F / {d_c} D / {g_c} G")
             st.dataframe(
                 sim_roster[["Draft_Rd", "Player", "NHL", "Pos", "ADP", "OffNights", "Model_FPTS"]],
                 width="stretch",
