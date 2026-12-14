@@ -1879,3 +1879,7 @@ def wr_apply_wire_injury_overrides(df, wire_map=None):
                 base_n = w_hit.get("injury") if (w_hit and news in ("", "-")) else news
                 out.at[idx, "News_Timeline"] = f"HOLD IR | {base_n}" if base_n not in ("", "-") else "HOLD IR (Awaiting skate)"
     return out
+
+def render_draft_war_room_tab(cfg):
+    from draft_engine import render_draft_war_room
+    render_draft_war_room(cfg)
