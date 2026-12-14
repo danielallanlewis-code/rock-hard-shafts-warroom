@@ -1633,7 +1633,7 @@ def render_war_room(cfg):
             roster_df["Intel"] = roster_df.get("Intel_Tag", "-")
     else:
         roster_df["Intel"] = roster_df.get("Intel_Tag", "-")
-    t1, t2, t3, t4 = st.tabs(["📋 My Roster & Timeline Audit", "🔥 Top Free Agents (Skaters + Goalie Upgrades)", "📅 Daily Slot Capacity & Off-Night Matrix", "🏒 Optimal Daily Lineup"])
+    t1, t2, t3, t4, t5 = st.tabs(["📋 My Roster & Timeline Audit", "🔥 Top Free Agents (Skaters + Goalie Upgrades)", "📅 Daily Slot Capacity & Off-Night Matrix", "🏒 Optimal Daily Lineup", "🎯 Draft War Room"])
     with t1:
             if "NHL" in roster_df.columns: roster_df["NHL"] = roster_df["NHL"].replace(_ESPN_TEAM_FIX)
             st.dataframe(roster_df.sort_values(by=["Dead_Weight", "WarRoom_Score"], ascending=[False, False])[["Player", "NHL", "Pos", "Slot", "Status", "News_Timeline", "Today", "Live_Today", "Avg_FPTS", "Form_FPTS", "Form_Trend", "Starts_ThisWk", "Starts_NextWk", "WarRoom_Score", "Role", "Intel", "Alert"]], column_config=col_cfg, use_container_width=True, hide_index=True)
@@ -1692,6 +1692,10 @@ def render_war_room(cfg):
         wr_render_offnight_and_prelock_bar(st, next_lock_str=_next_lock_str, unconfirmed_count=_unconf_cnt, offnight_picks=_offnight_picks)
         _render_optimal_lineup_tab(roster_df, games_by_date, slot_caps, today_str)
 
+
+    with t5:
+        from draft_engine import render_draft_war_room
+        render_draft_war_room(cfg)
 
 def build_two_step_streaming_chains(fa_df, my_roster_df, rem_adds):
     """Pairs a Mon-Thu streamer with a Fri-Sun streamer on complementary off-nights."""
