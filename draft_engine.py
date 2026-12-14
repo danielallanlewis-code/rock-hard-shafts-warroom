@@ -146,10 +146,59 @@ def compute_snake_gap(current_overall: int, num_teams: int, my_slot: int) -> tup
     return current_overall + num_teams, num_teams - 1
 
 
+def _simulate_startable_gain(
+    cand_row: pd.Series,
+    my_roster: pd.DataFrame,
+    team_periods: dict[int, set[int]],
+    f_slots: int = 9,
+    d_slots: int = 4,
+    util_slots: int = 1,
+    g_slots: int = 2,
+) -> tuple[float, float]:
+    grp = str(cand_row["Grp"])
+    pts = float(cand_row["Model_FPTS"])
+    pro_tid = int(cand_row["ProTeamId"])
+    cand_periods = team_periods.get(pro_tid, set())
+    total_games = max(len(cand_periods), 82)
+    ppg = pts / total_games
+
+    if not cand_periods:
+        return round(pts * 0.85, 1), 85.0
+
+    cap = (f_slots + util_slots) if grp == "F" else (d_slots if grp == "D" else g_slots)
+    same_grp = my_roster[my_roster["Grp"] == grp]
+
+    day_teammate_ppgs: dict[int, list[float]] = {}
+    for _, tr in same_grp.iterrows():
+        t_tid = int(tr["ProTeamId"])
+        t_per = team_periods.get(t_tid, set())
+        t_ppg = float(tr["Model_FPTS"]) / max(len(t_per), 82)
+        for sp in t_per:
+            day_teammate_ppgs.setdefault(sp, []).append(t_ppg)
+
+    marginal_pts = 0.0
+    startable_games = 0
+    for sp in cand_periods:
+        existing = sorted(day_teammate_ppgs.get(sp, []), reverse=True)
+        if len(existing) < cap:
+            marginal_pts += ppg
+            startable_games += 1
+        else:
+            lowest_starter = existing[cap - 1]
+            if ppg > lowest_starter:
+                marginal_pts += (ppg - lowest_starter)
+                startable_games += 1
+
+    fit_pct = round((startable_games / len(cand_periods)) * 100.0, 0)
+    return round(marginal_pts, 1), fit_pct
+
+
 def evaluate_draft_board(
     state: dict,
     my_team_id: int,
     cutoff_pick: int | None = None,
+    extra_drafted_ids: set[int] | None = None,
+    extra_my_ids: list[int] | None = None,
     goalie_cap: int = 4,
     f_slots: int = 9,
     d_slots: int = 4,
@@ -167,8 +216,13 @@ def evaluate_draft_board(
         active_picks = list(picks)
 
     drafted_ids = {int(p["playerId"]) for p in active_picks if "playerId" in p}
+    if extra_drafted_ids:
+        drafted_ids |= set(extra_drafted_ids)
+
     my_pick_objs = [p for p in active_picks if int(p.get("teamId", -1)) == int(my_team_id)]
     my_ids = [int(p["playerId"]) for p in my_pick_objs if "playerId" in p]
+    if extra_my_ids:
+        my_ids.extend(extra_my_ids)
     pick_round_map = {int(p["playerId"]): int(p.get("roundId", 0)) for p in my_pick_objs if "playerId" in p}
 
     my_slot = 1
@@ -177,17 +231,18 @@ def evaluate_draft_board(
             my_slot = int(p.get("roundPickNumber", 1))
             break
 
-    next_overall = len(active_picks) + 1
+    next_overall = len(drafted_ids) + 1
+    cur_round = ((next_overall - 1) // num_teams) + 1
     next_my_pick, picks_between = compute_snake_gap(next_overall, num_teams, my_slot)
 
     my_roster = pool_df[pool_df["playerId"].isin(my_ids)].copy()
     if not my_roster.empty:
-        my_roster["Draft_Rd"] = my_roster["playerId"].map(pick_round_map).fillna(0).astype(int)
+        my_roster["Draft_Rd"] = my_roster["playerId"].map(pick_round_map).fillna(cur_round).astype(int)
         my_roster = my_roster.sort_values(by=["Draft_Rd", "Model_FPTS"], ascending=[True, False]).reset_index(drop=True)
 
     avail = pool_df[~pool_df["playerId"].isin(drafted_ids)].copy()
     if avail.empty:
-        return {"recommendations": pd.DataFrame(), "my_roster": my_roster, "alerts": [], "next_overall": next_overall}
+        return {"recommendations": pd.DataFrame(), "my_roster": my_roster, "alerts": [], "next_overall": next_overall, "cur_round": cur_round}
 
     rep_f = avail[avail["Grp"] == "F"]["Model_FPTS"].nlargest(max(12, num_teams * 3)).min()
     rep_d = avail[avail["Grp"] == "D"]["Model_FPTS"].nlargest(max(8, num_teams * 2)).min()
@@ -197,12 +252,6 @@ def evaluate_draft_board(
     cnt_f = int((my_roster["Grp"] == "F").sum())
     cnt_d = int((my_roster["Grp"] == "D").sum())
     cnt_g = int((my_roster["Grp"] == "G").sum())
-
-    my_day_load: dict[str, dict[int, int]] = {"F": {}, "D": {}, "G": {}}
-    for _, mr in my_roster.iterrows():
-        g_key = str(mr["Grp"])
-        for sp in team_periods.get(int(mr["ProTeamId"]), set()):
-            my_day_load[g_key][sp] = my_day_load[g_key].get(sp, 0) + 1
 
     recent_ids = [int(p["playerId"]) for p in active_picks[-10:] if "playerId" in p]
     recent_df = pool_df[pool_df["playerId"].isin(recent_ids)]
@@ -220,117 +269,203 @@ def evaluate_draft_board(
         top_g = avail[avail["Grp"] == g]["Model_FPTS"].nlargest(4).tolist()
         cliff_map[g] = round(top_g[0] - top_g[-1], 1) if len(top_g) >= 2 else 0.0
 
-    scores = []
-    survival_labels = []
-    reasons = []
+    cand_pool = avail.head(180).copy()
+    startable_adds = []
     fit_pcts = []
-    slot_cap_map = {"F": f_slots + util_slots, "D": d_slots, "G": g_slots}
+    surv_probs = []
+    surv_labels = []
 
-    for _, row in avail.iterrows():
+    for _, row in cand_pool.iterrows():
+        m_pts, f_pct = _simulate_startable_gain(row, my_roster, team_periods, f_slots, d_slots, util_slots, g_slots)
+        startable_adds.append(m_pts)
+        fit_pcts.append(f_pct)
+
+        adp = float(row["ADP"])
+        if adp >= 900:
+            p_surv = 0.90
+            s_lbl = "Late / Sleeper"
+        elif adp <= next_overall + (picks_between * 0.45):
+            p_surv = 0.12
+            s_lbl = "Won't Survive Wheel"
+        elif adp <= next_overall + (picks_between * 0.85):
+            p_surv = 0.35
+            s_lbl = "Unlikely to Survive"
+        elif adp <= next_my_pick + 2:
+            p_surv = 0.55
+            s_lbl = "50/50 at Wheel"
+        else:
+            p_surv = 0.85
+            s_lbl = "Likely Survives"
+        surv_probs.append(p_surv)
+        surv_labels.append(s_lbl)
+
+    cand_pool["Startable_Add"] = startable_adds
+    cand_pool["Slot_Fit%"] = fit_pcts
+    cand_pool["Surv_Prob"] = surv_probs
+    cand_pool["Wheel_Odds"] = surv_labels
+
+    fallback_ev: dict[str, float] = {}
+    for g in ("F", "D", "G"):
+        scale_div = 1.65 if g == "G" else 1.0
+        g_df = cand_pool[cand_pool["Grp"] == g]
+        likely_there = g_df[g_df["Surv_Prob"] >= 0.55]
+        if not likely_there.empty:
+            fallback_ev[g] = float(likely_there["Startable_Add"].max()) / scale_div
+        elif not g_df.empty:
+            fallback_ev[g] = float(g_df["Startable_Add"].quantile(0.5)) / scale_div
+        else:
+            fallback_ev[g] = rep_map[g] / scale_div
+
+    scores = []
+    reasons = []
+    regret_gaps = []
+
+    for _, row in cand_pool.iterrows():
         grp = row["Grp"]
         pts = float(row["Model_FPTS"])
-        adp = float(row["ADP"])
-        pro_tid = int(row["ProTeamId"])
+        s_add = float(row["Startable_Add"])
+        p_surv = float(row["Surv_Prob"])
         off_nights = int(row["OffNights"])
         raw_vorp = pts - rep_map[grp]
+        scale_div = 1.65 if grp == "G" else 1.0
 
-        cand_periods = team_periods.get(pro_tid, set())
-        if cand_periods:
-            cap = slot_cap_map[grp]
-            open_games = sum(1 for sp in cand_periods if my_day_load[grp].get(sp, 0) < cap)
-            fit_ratio = open_games / len(cand_periods)
-        else:
-            fit_ratio = 0.85
-        fit_pcts.append(round(fit_ratio * 100.0, 0))
+        blended_base = ((0.65 * s_add) + (0.35 * max(raw_vorp, 0.0))) / scale_div
 
         if grp == "G":
             if cnt_g >= goalie_cap:
-                slot_mult = 0.05
-                why = "Goalie cap reached"
+                slot_mult = 0.02
+                why = "Goalie cap (4/4) reached"
             elif cnt_g < g_slots:
-                slot_mult = 1.18
-                why = f"Fills starting G ({cnt_g}/{g_slots})"
+                slot_mult = 1.15
+                why = f"Locks starting G ({cnt_g + 1}/{g_slots})"
+            elif cnt_g == g_slots and cur_round >= 8:
+                slot_mult = 0.90
+                why = "High-upside G3 tandem"
             elif cnt_g == g_slots:
-                slot_mult = 0.92
-                why = "Strong G3 tandem depth"
+                slot_mult = 0.62
+                why = "Wait on G3 (fill skaters first)"
             else:
-                slot_mult = 0.55
-                why = "G4 bench spot"
+                slot_mult = 0.45
+                why = "G4 depth slot"
         elif grp == "D":
             if cnt_d < d_slots:
-                slot_mult = 1.15
-                why = f"Fills starting D ({cnt_d}/{d_slots})"
+                slot_mult = 1.14
+                why = f"Locks starting D ({cnt_d + 1}/{d_slots})"
             elif cnt_d == d_slots:
-                slot_mult = 0.88
-                why = "D5 off-night/injury flex"
+                slot_mult = 0.85
+                why = "D5 off-night flex"
             else:
-                slot_mult = 0.58
-                why = "Extra bench D"
+                slot_mult = 0.52
+                why = "Bench D depth"
         else:
             active_f_cap = f_slots + util_slots
             if cnt_f < f_slots:
                 slot_mult = 1.10
-                why = f"Fills starting F ({cnt_f}/{f_slots})"
+                why = f"Locks starting F ({cnt_f + 1}/{f_slots})"
             elif cnt_f < active_f_cap:
                 slot_mult = 1.00
-                why = "Fills UTIL slot"
+                why = "Fills UTIL starter slot"
             elif cnt_f <= active_f_cap + 2:
                 slot_mult = 0.78
-                why = "Off-night F rotation"
+                why = "High-fit off-night F4/F5"
             else:
-                slot_mult = 0.52
-                why = "Crowded F bench bottleneck"
+                slot_mult = 0.50
+                why = "Bench F overflow"
 
-        scale_div = 1.65 if grp == "G" else 1.0
-        cliff_bonus = min((cliff_map[grp] / scale_div) * 0.14, 12.0)
-        run_bonus = 8.0 if (grp == "G" and recent_g >= 3 and cnt_g < g_slots) else 0.0
+        now_val = blended_base * slot_mult
+        wheel_loss = max(0.0, now_val - fallback_ev.get(grp, 0.0)) * (1.0 - p_surv)
+        regret_gaps.append(round(wheel_loss, 1))
+
+        cliff_bonus = min((cliff_map[grp] / scale_div) * 0.12, 10.0)
+        run_bonus = 7.5 if (grp == "G" and recent_g >= 3 and cnt_g < g_slots) else 0.0
         if grp == "D" and recent_d >= 4 and cnt_d < d_slots:
-            run_bonus = 7.0
+            run_bonus = 6.5
 
-        offnight_bonus = max(0.0, (off_nights - 26) * 0.45) + max(0.0, (fit_ratio - 0.75) * 14.0)
-        inj_mult = 0.82 if row["Status"] not in ("ACTIVE", "NONE", "") else 1.0
-        adj_vorp = (raw_vorp / scale_div) * slot_mult
-        draft_ev = round((adj_vorp + cliff_bonus + run_bonus + offnight_bonus) * inj_mult, 1)
+        offnight_bonus = max(0.0, (off_nights - 26) * 0.40)
+        inj_mult = 0.80 if row["Status"] not in ("ACTIVE", "NONE", "") else 1.0
 
-        if adp >= 900:
-            surv = "Late / Sleeper"
-        elif adp <= next_overall + (picks_between * 0.65):
-            surv = "Won't Survive Wheel"
-        elif adp <= next_my_pick:
-            surv = "50/50 at Wheel"
-        else:
-            surv = "Likely Survives"
+        conviction = round((now_val + (wheel_loss * 0.65) + cliff_bonus + run_bonus + offnight_bonus) * inj_mult, 1)
 
-        if off_nights >= 34 and "cap" not in why.lower():
+        if wheel_loss >= 14.0 and "cap" not in why.lower():
+            why = f"{why} | -{round(wheel_loss, 0):.0f}pt Wheel Drop"
+        elif off_nights >= 34 and "cap" not in why.lower():
             why = f"{why} | {off_nights} Off-Nights"
-        elif cliff_bonus >= 9.0 and "cap" not in why.lower():
-            why = f"{why} | Tier Cliff"
 
-        scores.append(draft_ev)
-        survival_labels.append(surv)
+        scores.append(conviction)
         reasons.append(why)
 
-    avail["Slot_Fit%"] = fit_pcts
-    avail["Draft_EV"] = scores
-    avail["Wheel_Odds"] = survival_labels
-    avail["WarRoom_Note"] = reasons
+    cand_pool["Wheel_Loss"] = regret_gaps
+    cand_pool["Draft_EV"] = scores
+    cand_pool["WarRoom_Note"] = reasons
 
-    recs = avail.sort_values(by=["Draft_EV", "Model_FPTS"], ascending=[False, False]).reset_index(drop=True)
+    recs = cand_pool.sort_values(by=["Draft_EV", "Startable_Add"], ascending=[False, False]).reset_index(drop=True)
     return {
         "recommendations": recs,
         "my_roster": my_roster,
         "alerts": alerts,
         "next_overall": next_overall,
+        "cur_round": cur_round,
         "next_my_pick": next_my_pick,
         "picks_between": picks_between,
+        "my_slot": my_slot,
         "counts": {"F": cnt_f, "D": cnt_d, "G": cnt_g},
     }
+
+
+def simulate_full_draft_from_here(state: dict, my_team_id: int, cutoff_pick: int, rounds: int = 16) -> pd.DataFrame:
+    num_teams = state["num_teams"]
+    picks = state["picks"]
+    my_slot = 1
+    for p in picks:
+        if int(p.get("roundId", 0)) == 1 and int(p.get("teamId", -1)) == int(my_team_id):
+            my_slot = int(p.get("roundPickNumber", 1))
+            break
+
+    active_picks = [p for p in picks if int(p.get("overallPickNumber", 0)) <= cutoff_pick]
+    extra_drafted: set[int] = set()
+    extra_mine: list[int] = []
+    max_overall = rounds * num_teams
+
+    for ov in range(len(active_picks) + 1, max_overall + 1):
+        r = ((ov - 1) // num_teams) + 1
+        pick_in_r = my_slot if (r % 2 == 1) else (num_teams - my_slot + 1)
+        is_mine = (ov == (r - 1) * num_teams + pick_in_r)
+
+        if is_mine:
+            step_res = evaluate_draft_board(
+                state,
+                my_team_id=my_team_id,
+                cutoff_pick=cutoff_pick,
+                extra_drafted_ids=extra_drafted,
+                extra_my_ids=extra_mine,
+            )
+            recs = step_res.get("recommendations", pd.DataFrame())
+            if not recs.empty:
+                chosen_id = int(recs.iloc[0]["playerId"])
+                extra_drafted.add(chosen_id)
+                extra_mine.append(chosen_id)
+        else:
+            already = {int(p["playerId"]) for p in active_picks if "playerId" in p} | extra_drafted
+            opp_pool = state["pool_df"][~state["pool_df"]["playerId"].isin(already)].sort_values(
+                by=["ADP", "Model_FPTS"], ascending=[True, False]
+            )
+            if not opp_pool.empty:
+                extra_drafted.add(int(opp_pool.iloc[0]["playerId"]))
+
+    final_res = evaluate_draft_board(
+        state,
+        my_team_id=my_team_id,
+        cutoff_pick=cutoff_pick,
+        extra_drafted_ids=extra_drafted,
+        extra_my_ids=extra_mine,
+    )
+    return final_res.get("my_roster", pd.DataFrame())
 
 
 def render_draft_war_room(cfg: dict) -> None:
     import streamlit as st
 
-    st.subheader("Draft War Room (Live & Replay)")
+    st.subheader("Draft War Room (Single-Pick Concierge & Simulator)")
     col_a, col_b, col_c = st.columns([2, 2, 1])
     with col_a:
         mode = st.selectbox("Draft Source Mode", ["League Draft (Completed / Live)", "Custom Mock / League ID"], index=0)
@@ -365,16 +500,44 @@ def render_draft_war_room(cfg: dict) -> None:
         st.warning(alert)
 
     m1, m2, m3, m4 = st.columns(4)
-    m1.metric("Next Overall Pick", res.get("next_overall", 1))
-    m2.metric("Next My Snake Pick", res.get("next_my_pick", 1))
+    m1.metric("Round / Overall Pick", f"Rd {res.get('cur_round', 1)} (#{res.get('next_overall', 1)})")
+    m2.metric("Next My Snake Pick", f"#{res.get('next_my_pick', 1)}")
     m3.metric("Picks Until My Turn", res.get("picks_between", 0))
     cnts = res.get("counts", {"F": 0, "D": 0, "G": 0})
     m4.metric("My Drafted (F / D / G)", f"{cnts['F']} / {cnts['D']} / {cnts['G']}")
 
     if not recs.empty:
-        st.markdown("### Top 5 Recommended Picks Right Now")
-        top5 = recs.head(5)[["Player", "NHL", "Pos", "ADP", "OffNights", "Slot_Fit%", "Model_FPTS", "Draft_EV", "Wheel_Odds", "WarRoom_Note"]]
+        top1 = recs.iloc[0]
+        backup = recs.iloc[1] if len(recs) > 1 else None
+        st.success(
+            f"**WAR ROOM #1 PICK CALL (Rd {res.get('cur_round', 1)}, Pick #{res.get('next_overall', 1)}): "
+            f"{top1['Player']} ({top1['Pos']} - {top1['NHL']})**  \n"
+            f"• **Why:** {top1['WarRoom_Note']} | Adds **+{top1['Startable_Add']} startable FPTS** ({int(top1['Slot_Fit%'])}% slot fit, {int(top1['OffNights'])} off-nights)  \n"
+            f"• **Wheel Risk:** {top1['Wheel_Odds']} (ADP {top1['ADP']} vs. next turn #{res.get('next_my_pick', 1)})"
+            + (f"  \n• **Backup Pivot (if sniped):** {backup['Player']} ({backup['Pos']} - {backup['NHL']}, Draft EV {backup['Draft_EV']})" if backup is not None else "")
+        )
+
+        st.markdown("### Top 5 Candidates Breakdown")
+        top5 = recs.head(5)[["Player", "NHL", "Pos", "ADP", "OffNights", "Slot_Fit%", "Startable_Add", "Wheel_Loss", "Draft_EV", "Wheel_Odds", "WarRoom_Note"]]
         st.dataframe(top5, width="stretch", hide_index=True)
+
+    c_sim1, c_sim2 = st.columns([1, 3])
+    with c_sim1:
+        run_sim = st.button("Simulate Full 16-Rd War Room Draft")
+    if run_sim:
+        with st.spinner("Simulating remaining rounds using War Room #1 picks vs. ADP room..."):
+            sim_roster = simulate_full_draft_from_here(state, my_team_id=int(cfg["team_id"]), cutoff_pick=int(cutoff or 0), rounds=16)
+        if not sim_roster.empty:
+            tot_proj = round(float(sim_roster["Model_FPTS"].sum()), 1)
+            f_c = int((sim_roster["Grp"] == "F").sum())
+            d_c = int((sim_roster["Grp"] == "D").sum())
+            g_c = int((sim_roster["Grp"] == "G").sum())
+            st.info(f"**Simulated 16-Round War Room Roster:** {tot_proj} Total Model FPTS | Build: {f_c} F / {d_c} D / {g_c} G")
+            st.dataframe(
+                sim_roster[["Draft_Rd", "Player", "NHL", "Pos", "ADP", "OffNights", "Model_FPTS"]],
+                width="stretch",
+                hide_index=True,
+            )
 
     with st.expander(f"My Drafted Roster Preview ({len(my_roster)} Players)", expanded=True):
         if my_roster.empty:
@@ -391,7 +554,7 @@ def render_draft_war_room(cfg: dict) -> None:
         view_df = recs if not pos_filter else recs[recs["Pos"].isin(pos_filter)]
         st.markdown("### Full Undrafted Board")
         st.dataframe(
-            view_df[["Player", "NHL", "Pos", "Status", "ADP", "OffNights", "Slot_Fit%", "Model_FPTS", "Draft_EV", "Wheel_Odds", "WarRoom_Note"]].head(50),
+            view_df[["Player", "NHL", "Pos", "Status", "ADP", "OffNights", "Slot_Fit%", "Startable_Add", "Draft_EV", "Wheel_Odds", "WarRoom_Note"]].head(50),
             width="stretch",
             hide_index=True,
         )
