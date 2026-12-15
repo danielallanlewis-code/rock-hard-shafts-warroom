@@ -535,6 +535,8 @@ def render_draft_war_room(cfg: dict) -> None:
         st.session_state["wr_cpu_mine"] = []
     if "wr_cpu_log" not in st.session_state:
         st.session_state["wr_cpu_log"] = []
+    if "wr_cpu_rd_map" not in st.session_state:
+        st.session_state["wr_cpu_rd_map"] = {}
 
     def _advance_cpu_until_my_turn(pool_df: pd.DataFrame, my_slot_num: int, n_teams: int = 12, tot_rounds: int = 26):
         drafted = list(st.session_state["wr_cpu_drafted"])
@@ -692,6 +694,10 @@ def render_draft_war_room(cfg: dict) -> None:
         recs_now = res.get("recommendations", pd.DataFrame())
         active_slot = 7 if slot_choice == "Auto" else int(slot_choice)
         tot_rds_cpu = get_total_draft_rounds(state)
+        max_cpu_picks = state["num_teams"] * tot_rds_cpu
+        draft_done = len(st.session_state["wr_cpu_drafted"]) >= max_cpu_picks
+        if draft_done:
+            st.success(f"Draft Complete! All {tot_rds_cpu} rounds ({max_cpu_picks} total picks, {len(st.session_state['wr_cpu_mine'])} on your roster) have been completed. Click 'Start / Reset CPU Draft' above to run another mock.")
         avail_now = state["pool_df"][~state["pool_df"]["playerId"].isin(st.session_state["wr_cpu_drafted"])].sort_values(
             by=["ADP", "Model_FPTS"], ascending=[True, False]
         )
@@ -706,21 +712,22 @@ def render_draft_war_room(cfg: dict) -> None:
                 default_idx = next((i for i, pid in enumerate(choices_map.values()) if pid == top_id), 0)
             else:
                 default_idx = 0
-            picked_label = st.selectbox("Select Available Player", list(choices_map.keys()), index=default_idx) if choices_map else None
+            picked_label = st.selectbox("Select Available Player", list(choices_map.keys()), index=default_idx, disabled=draft_done) if choices_map else None
         with p_col2:
             st.write("")
-            if st.button("Draft for My Team", type="primary") and picked_label:
+            if st.button("Draft for My Team", type="primary", disabled=draft_done) and picked_label:
                 chosen_pid = choices_map[picked_label]
                 ov_now = len(st.session_state["wr_cpu_drafted"]) + 1
                 rd_now = ((ov_now - 1) // state["num_teams"]) + 1
                 st.session_state["wr_cpu_drafted"].append(chosen_pid)
                 st.session_state["wr_cpu_mine"].append(chosen_pid)
+                st.session_state["wr_cpu_rd_map"][int(chosen_pid)] = rd_now
                 st.session_state["wr_cpu_log"].append(f"Rd {rd_now} (#{ov_now}) YOU: {picked_label.split(' |')[0]}")
                 _advance_cpu_until_my_turn(state["pool_df"], active_slot, state["num_teams"], tot_rds_cpu)
                 st.rerun()
         with p_col3:
             st.write("")
-            if st.button("Mark Taken by Opponent") and picked_label:
+            if st.button("Mark Taken by Opponent", disabled=draft_done) and picked_label:
                 chosen_pid = choices_map[picked_label]
                 ov_now = len(st.session_state["wr_cpu_drafted"]) + 1
                 rd_now = ((ov_now - 1) // state["num_teams"]) + 1
