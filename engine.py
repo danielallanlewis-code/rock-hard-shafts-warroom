@@ -349,7 +349,24 @@ def fetch_espn_league_meta(cfg, active_days_this_week):
             pass
 
     acq_limit = resp.get("settings", {}).get("acquisitionSettings", {}).get("matchupAcquisitionLimit", 0)
-    weekly_cap = (active_days_this_week if int(acq_limit or 0) <= 1 else int(acq_limit))
+    # Count actual active NHL game days in the current Mon-Sun matchup week (excludes 0-game holiday break days)
+    _active_nhl_days = active_days_this_week
+    try:
+        import datetime as _dt, requests as _req
+        _today_d = _dt.date.today()
+        _mon_d = _today_d - _dt.timedelta(days=_today_d.weekday())
+        _sun_d = _mon_d + _dt.timedelta(days=6)
+        _sched_r = _req.get(f"https://api-web.nhle.com/v1/schedule/{_mon_d.isoformat()}", timeout=6)
+        if _sched_r.ok:
+            _days_with_games = {
+                d["date"] for d in _sched_r.json().get("gameWeek", [])
+                if _mon_d.isoformat() <= d.get("date", "") <= _sun_d.isoformat() and d.get("numberOfGames", 0) > 0
+            }
+            if _days_with_games:
+                _active_nhl_days = len(_days_with_games)
+    except Exception:
+        pass
+    weekly_cap = (_active_nhl_days if int(acq_limit or 0) <= 1 else min(int(acq_limit), _active_nhl_days))
     max_adds = max(used_adds, weekly_cap)
 
     slot_map = {0: "C", 1: "LW", 2: "RW", 3: "F", 4: "D", 5: "G", 6: "Util", 7: "Bench", 8: "IR"}
@@ -477,17 +494,17 @@ def simulate_roster_points(player_records, games_by_date, target_dates, future_d
 
         f_list = sorted([p["Blended_FPTS"] for p in playing if p["Grp"] == "F"], reverse=True)
         d_list = sorted([p["Blended_FPTS"] for p in playing if p["Grp"] == "D"], reverse=True)
-        g_list = sorted([p["Blended_FPTS"] for p in playing if p["Grp"] == "G"], reverse=True)
-
+        g_playing = sorted([p for p in playing if p["Grp"] == "G"], key=lambda x: float(x.get("Blended_FPTS", 0.0) or 0.0), reverse=True)
         f_cap = slot_caps["C"] + slot_caps["LW"] + slot_caps["RW"] + slot_caps["F"]
         d_cap = slot_caps["D"]
         u_cap = slot_caps["Util"]
         g_cap = slot_caps["G"]
 
-        used_f, used_d, used_g = f_list[:f_cap], d_list[:d_cap], g_list[:g_cap]
+        used_f, used_d = f_list[:f_cap], d_list[:d_cap]
         overflow = sorted(f_list[f_cap:] + d_list[d_cap:], reverse=True)[:u_cap]
-        day_pts = (sum(used_f) + sum(used_d) + sum(used_g) + sum(overflow)) * mult
-        day_starts = len(used_f) + len(used_d) + len(used_g) + len(overflow)
+        g_exp_pts, g_exp_starts = _expected_goalie_night(g_playing, g_cap)
+        day_pts = (sum(used_f) + sum(used_d) + sum(overflow)) * mult + (g_exp_pts * mult)
+        day_starts = len(used_f) + len(used_d) + len(overflow) + g_exp_starts
 
         if is_next:
             pts_next += day_pts
@@ -499,6 +516,53 @@ def simulate_roster_points(player_records, games_by_date, target_dates, future_d
             total_ev += day_pts * w_this
 
     return round(total_ev, 2), round(pts_this, 2), round(pts_next, 2), starts_this, starts_next
+def _expected_goalie_night(g_players, g_cap):
+    if not g_players or g_cap <= 0:
+        return 0.0, 0.0
+    gs = g_players[:4]
+    n = len(gs)
+    probs, vals, teams = [], [], []
+    for p in gs:
+        raw_prob = p.get("Start_Prob", p.get("start_prob", p.get("Start_Share", p.get("start_share", None))))
+        if raw_prob is None:
+            st_flag = str(p.get("Goalie_State", p.get("g_state", ""))).upper()
+            raw_prob = 0.85 if st_flag in ("S", "P") else 0.45
+        try:
+            pr = float(raw_prob)
+        except Exception:
+            pr = 0.45
+        if pr > 1.0:
+            pr = pr / 100.0
+        probs.append(max(0.0, min(1.0, pr)))
+        vals.append(float(p.get("Blended_FPTS", 0.0) or 0.0))
+        teams.append(str(p.get("NHL", "") or "").strip().upper())
+
+    exp_pts = 0.0
+    exp_starts = 0.0
+    for mask in range(1 << n):
+        state_prob = 1.0
+        active_indices = []
+        seen_teams = set()
+        valid = True
+        for i in range(n):
+            if (mask >> i) & 1:
+                tm = teams[i]
+                if tm and tm in seen_teams:
+                    valid = False
+                    break
+                if tm:
+                    seen_teams.add(tm)
+                state_prob *= probs[i]
+                active_indices.append(i)
+            else:
+                state_prob *= (1.0 - probs[i])
+        if not valid or state_prob <= 0.0:
+            continue
+        chosen_vals = sorted((vals[i] for i in active_indices), reverse=True)[:g_cap]
+        exp_pts += state_prob * sum(chosen_vals)
+        exp_starts += state_prob * len(chosen_vals)
+    return exp_pts, exp_starts
+
 def load_config():
     import os, json
     cfg_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "config.json")

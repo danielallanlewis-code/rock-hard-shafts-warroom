@@ -589,7 +589,6 @@ def _has_open_slot_for_player(day_open_dict, pos_str, grp):
     if any(m in ["C", "LW", "RW", "D"] for m in mapped) and day_open_dict.get("Util", False):
         return True
     return False
-
 def _assign_lineup_slot(pos, grp, caps):
     p_u = str(pos or "").strip().upper()
     g_u = str(grp or "").strip().upper()
@@ -834,11 +833,18 @@ def evaluate_players(players, games_by_date, rem_dates_this_wk, dates_next_wk, o
 
         form_tag = f"🔥 +{form_pct}%" if form_pct >= 10 else (f"❄️ {form_pct}%" if form_pct <= -10 else f"➖ {form_pct:+d}%")
         low_share_goalie = (grp == "G" and share_pct < 28 and g_state not in ["S", "P"] and not is_b2b_spot_today)
+        _is_long_term_out = any(k in str(locals().get("timeline_badge", "") or "").lower() for k in ("ltir", "season-ending", "season ending", "surgery"))
+        _timeline_ok = (est_days <= 28) if grp == "G" else (est_days <= 14)
+        _is_g = (grp == "G") or (str(pos).strip().upper() in ("G", "GOALIE"))
+        _eff_share = share_pct if (0 < share_pct < 100) else (min(95, int(round((gp / max(1.0, min(84.0, (today_dt - today_dt.replace(year=2026, month=9, day=29)).days * (84.0 / 194.0)))) * 100))) if gp > 0 else 0)
+        _goalie_core_ok = (not _is_g) or (gp >= 12 and _eff_share >= 55 and (avg_pts >= 9.5 or form_avg >= 10.5) and g_state not in ("B", "BACKUP", "OUT", "IR"))
         is_core_stud = (
             is_roster
             and ((total_pts >= dynamic_tot_bar and max(avg_pts, form_avg) >= 4.0) or (avg_pts >= 4.6 and gp >= min_stud_gp))
-            and est_days <= 14
+            and _timeline_ok
+            and not _is_long_term_out
             and not low_share_goalie
+            and _goalie_core_ok
         )
         dead_weight, snipe_worthy = False, False
         role_tier = "🔒 CORE HOLD" if is_core_stud else "🔄 STREAM / FLEX"
@@ -876,7 +882,7 @@ def evaluate_players(players, games_by_date, rem_dates_this_wk, dates_next_wk, o
             "Status": inj, "Est_Days_Out": est_days, "News_Timeline": timeline_badge,
             "GP": gp, "Avg_FPTS": avg_pts, "Form_FPTS": form_avg, "Form_Pct": form_pct,
             "Form_Trend": form_tag, "Blended_FPTS": form_avg, "Total_FPTS": total_pts,
-            "Today_Start_EV": today_start_ev, "Starts_ThisWk": int(startable_rem_gp),
+            "Share_Pct": (f"{_eff_share}%" if _is_g else "-"), "Exp_ThisWk": (round(float(startable_rem_gp) * (_eff_share / 100.0), 1) if _is_g else "-"), "Exp_NextWk": (round(float(startable_next_gp) * (_eff_share / 100.0), 1) if _is_g else "-"), "Today_Start_EV": today_start_ev, "Starts_ThisWk": int(startable_rem_gp),
             "Starts_NextWk": int(startable_next_gp), "NextWk_Off": next_off_nights,
             "ThisWk_EV": ev_this_week, "NextWk_EV": ev_next_week, "WarRoom_Score": weighted_ev,
             "Core_Hold": is_core_stud, "Dead_Weight": dead_weight, "Snipe_Worthy": snipe_worthy,
@@ -1083,6 +1089,70 @@ def _norm_nhl_val(v):
         "VEGAS": "VGK", "VEG": "VGK",
         "UTAH": "UTA", "WASHI": "WSH", "WAS": "WSH",
     }.get(s, s)
+def _safe_num(val, cast=float, default=0):
+    try:
+        if val is None or (isinstance(val, float) and pd.isna(val)):
+            return default
+        s = str(val).strip().replace("%", "")
+        if s in ("", "-", "None", "nan", "NaN"):
+            return default
+        return cast(float(s))
+    except Exception:
+        return default
+
+def _row_is_goalie(row):
+    if "_is_goalie_row" in globals() and callable(globals()["_is_goalie_row"]):
+        try:
+            return bool(globals()["_is_goalie_row"](row))
+        except Exception:
+            pass
+    pos = str(row.get("Pos") or row.get("Position") or row.get("Slot") or "").strip().upper()
+    grp = str(row.get("Grp") or "").strip().upper()
+    return pos in ("G", "GOALIE") or grp == "G"
+
+def _classify_fa_role(row):
+    if _row_is_goalie(row):
+        sv = _safe_num(row.get("SV_Pct") or row.get("g_sv") or row.get("savePercentage"), float, 0.0)
+        if sv > 1.5:
+            sv = sv / 100.0
+        gp = _safe_num(row.get("GP") or row.get("Games_Played") or row.get("g_gp"), int, 0)
+        w = _safe_num(row.get("W") or row.get("g_w") or row.get("wins"), int, 0)
+        l = _safe_num(row.get("L") or row.get("g_l") or row.get("losses"), int, 0)
+        otl = _safe_num(row.get("OTL") or row.get("g_otl") or row.get("otLosses"), int, 0)
+        dec = w + l + otl
+        has_goalie_stats = (sv > 0.0) or (dec > 0)
+        if has_goalie_stats:
+            win_pct = w / max(1, dec)
+            if gp >= 8 and ((sv >= 0.900 and win_pct >= 0.45) or sv >= 0.905):
+                return "GOALIE UPGRADE"
+            return "STREAM / VOLUME ONLY"
+        next_starts = _safe_num(row.get("Starts_NextWk") or row.get("Exp_NextWk"), float, 0.0)
+        wr_score = _safe_num(row.get("WarRoom_Score"), float, 0.0)
+        if gp >= 8 and (next_starts >= 3 or wr_score >= 25.0):
+            return "GOALIE UPGRADE"
+        return "STREAM / VOLUME ONLY"
+    return "DUAL-WEEK UPGRADE"
+
+def _format_fa_intel(row, base_intel=""):
+    base = str(base_intel or "").strip()
+    if base in ("None", "nan", "NaN"):
+        base = ""
+    if _row_is_goalie(row):
+        gp = _safe_num(row.get("GP") or row.get("Games_Played") or row.get("g_gp"), int, 0)
+        w = _safe_num(row.get("W") or row.get("g_w") or row.get("wins"), int, 0)
+        l = _safe_num(row.get("L") or row.get("g_l") or row.get("losses"), int, 0)
+        otl = _safe_num(row.get("OTL") or row.get("g_otl") or row.get("otLosses"), int, 0)
+        sv = _safe_num(row.get("SV_Pct") or row.get("g_sv") or row.get("savePercentage"), float, 0.0)
+        if sv > 1.5:
+            sv = sv / 100.0
+        gaa = _safe_num(row.get("GAA") or row.get("g_gaa") or row.get("goalsAgainstAverage"), float, 0.0)
+        dec = w + l + otl
+        if dec > 0 or sv > 0.0 or gaa > 0.0:
+            sv_str = f"{sv:.3f}".lstrip("0") if 0 < sv < 1 else f"{sv:.3f}"
+            g_line = f"{w}-{l}-{otl} ({gp} GP) | {sv_str} SV% | {gaa:.2f} GAA"
+            return f"{g_line} • {base}" if base and base != "-" else g_line
+        return base if base else (f"{gp} GP" if gp > 0 else "-")
+    return base if base else "-"
 def render_war_room(cfg):
     import pandas as pd
     from engine import (
@@ -1192,7 +1262,7 @@ def render_war_room(cfg):
     is_goalie_upgrade = (eligible_fa["Grp"] == "G") & (eligible_fa["WarRoom_Score"] > weakest_g_score)
     eligible_fa = eligible_fa[(eligible_fa["Grp"] != "G") | is_goalie_upgrade].copy()
     eligible_fa.loc[is_goalie_upgrade, "Role"] = "🥅 GOALIE UPGRADE"
-    eligible_fa.loc[is_goalie_upgrade, ["Intel", "Alert"]] = eligible_fa.loc[is_goalie_upgrade].apply(lambda r: f"+{round(r['WarRoom_Score'] - weakest_g_score, 1)} EV vs {weakest_g_name}", axis=1)
+    eligible_fa.loc[is_goalie_upgrade, ["Intel", "Alert", "Regressed_FPTS", "Streak_Signal"]] = eligible_fa.loc[is_goalie_upgrade].apply(lambda r: f"+{round(r['WarRoom_Score'] - weakest_g_score, 1)} EV vs {weakest_g_name}", axis=1)
     eligible_fa["Near_Return"] = (eligible_fa["Status"] != "ACTIVE") & (eligible_fa["Est_Days_Out"] <= 7)
     actionable_fa = eligible_fa.sort_values(by=["Near_Return", "WarRoom_Score"], ascending=[False, False])
 
@@ -1234,7 +1304,32 @@ def render_war_room(cfg):
                     ppg = int(s.get("powerPlayGoals") or 0)
                     sog_pg = float(s.get("shots") or 0.0) / gp
                     if k:
-                        dep[k] = {"toi_m": toi_m, "ppg": ppg, "sog_pg": sog_pg}
+                        dep[k] = {"toi_m": toi_m, "ppg": ppg, "sog_pg": sog_pg, "is_g": False}
+                for g in data.get("goalies", []):
+                    fn = g.get("firstName", {}).get("default", "")
+                    ln = g.get("lastName", {}).get("default", "")
+                    k = _norm(f"{fn} {ln}")
+                    g_gp = int(g.get("gamesPlayed") or 0)
+                    g_gs = int(g.get("gamesStarted") or 0)
+                    g_w = int(g.get("wins") or 0)
+                    g_l = int(g.get("losses") or 0)
+                    g_otl = int(g.get("overtimeLosses") or 0)
+                    g_sv = float(g.get("savePercentage") or 0.0)
+                    g_gaa = float(g.get("goalsAgainstAverage") or 0.0)
+                    if k:
+                        dep[k] = {
+                            "toi_m": 0.0,
+                            "ppg": 0,
+                            "sog_pg": 0.0,
+                            "is_g": True,
+                            "g_gp": g_gp,
+                            "g_gs": g_gs,
+                            "g_w": g_w,
+                            "g_l": g_l,
+                            "g_otl": g_otl,
+                            "g_sv": g_sv,
+                            "g_gaa": g_gaa,
+                        }
             except Exception:
                 continue
         return dep
@@ -1254,9 +1349,9 @@ def render_war_room(cfg):
             return 0.0
         pos_u = str(row.get("Pos", "")).strip().upper()
         is_d = pos_u in ("D", "DEFENSE", "DEFENSEMAN")
-        toi_m = info["toi_m"]
-        ppg = info["ppg"]
-        sog_pg = info["sog_pg"]
+        toi_m = float(info.get("toi_m", 0.0) or 0.0)
+        ppg = int(info.get("ppg", 0) or 0)
+        sog_pg = float(info.get("sog_pg", 0.0) or 0.0)
         toi_b = max(0.0, (toi_m - (19.5 if is_d else 15.5)) * (0.22 if is_d else 0.25))
         pp_b = 0.85 if ppg >= 2 else (0.45 if ppg >= 1 else 0.0)
         sog_b = 0.25 if sog_pg >= 2.2 else 0.0
@@ -1288,28 +1383,98 @@ def render_war_room(cfg):
                     return True
             return False
 
+
         def _is_valid_waiver_swap(d_row, a_row):
-            d_status = str(d_row.get("Status", "")).strip().upper()
-            d_avg = float(d_row.get("Avg_FPTS") or 0.0)
-            a_avg = float(a_row.get("Avg_FPTS") or 0.0)
-            a_form = float(a_row.get("Form_FPTS") or a_avg)
-            # Free F<->D<->UTIL flexibility: let WarRoom_Score (schedule variance, opponent matchups,
-            # hot/cold form, and daily slot capacity) drive any skater swap, while protecting healthy
-            # 3.0+ Avg_FPTS regulars from being dropped for inferior waiver production.
-            if not _is_goalie_row(d_row) and not _is_goalie_row(a_row):
-                _net_ev = float(a_row.get("WarRoom_Score") or 0.0) - float(d_row.get("WarRoom_Score") or 0.0)
-                _is_core_dep = d_avg >= 3.0 and float(d_row.get("_Deploy_Bonus") or 0.0) >= 0.75 and d_status not in ("OUT", "IR", "LTIR", "SUSP")
-                if _is_core_dep and _net_ev < 4.5:
-                    return False
-                if not _is_core_dep and d_status not in ("OUT", "IR", "LTIR", "SUSP") and _net_ev < 3.5:
-                    return False
-                _a_gp = int(a_row.get("GP") or a_row.get("Games_Played") or 10)
-                if _a_gp < 10:
-                    return False
-                if _is_core_dep:
-                    if a_form <= d_avg or a_avg < (d_avg - 0.35):
-                        return False
-            return True
+                    d_status = str(d_row.get("Status", "")).strip().upper()
+                    d_avg = float(d_row.get("Avg_FPTS") or 0.0)
+                    a_avg = float(a_row.get("Avg_FPTS") or 0.0)
+                    a_form = float(a_row.get("Form_FPTS") or a_avg)
+                    # Free F<->D<->UTIL flexibility: let WarRoom_Score (schedule variance, opponent matchups,
+                    # hot/cold form, and daily slot capacity) drive any skater swap, while protecting healthy
+                    # 3.0+ Avg_FPTS regulars from being dropped for inferior waiver production.
+                    if not _is_goalie_row(d_row) and not _is_goalie_row(a_row):
+                        _net_ev = float(a_row.get("WarRoom_Score") or 0.0) - float(d_row.get("WarRoom_Score") or 0.0)
+                        _is_core_dep = d_avg >= 3.0 and float(d_row.get("_Deploy_Bonus") or 0.0) >= 0.75 and d_status not in ("OUT", "IR", "LTIR", "SUSP")
+                        if _is_core_dep and _net_ev < 4.5:
+                            return False
+                        if not _is_core_dep and d_status not in ("OUT", "IR", "LTIR", "SUSP") and _net_ev < 3.5:
+                            return False
+                        _a_gp = int(a_row.get("GP") or a_row.get("Games_Played") or 10)
+                        if _a_gp < 5 or (_a_gp < 10 and (a_form < 3.5 or a_avg < 3.0)):
+                            return False
+                        if _is_core_dep:
+                            if a_form <= d_avg or a_avg < (d_avg - 0.35):
+                                return False
+                    if _is_goalie_row(a_row):
+                        # Only drop a rostered goalie if they are STREAM / FLEX or injured/dead weight
+                        if _is_goalie_row(d_row):
+                            d_role = str(d_row.get("Role") or "").strip().upper()
+                            d_dw = bool(d_row.get("Dead_Weight"))
+                            if "CORE" in d_role and not d_dw and d_status not in ("OUT", "IR", "LTIR", "SUSP"):
+                                return False
+                        def _fnum(v, d=0.0):
+                            try:
+                                return float(v) if v is not None and str(v).strip() != "" else d
+                            except Exception:
+                                return d
+                        a_gp = int(_fnum(a_row.get("GP") or a_row.get("Games_Played") or a_row.get("g_gp"), 0))
+                        a_sv = _fnum(a_row.get("SV_Pct") or a_row.get("g_sv"), 0.0)
+                        if a_sv > 1.5:
+                            a_sv = a_sv / 100.0
+                        a_w = int(_fnum(a_row.get("W") or a_row.get("g_w"), 0))
+                        a_l = int(_fnum(a_row.get("L") or a_row.get("g_l"), 0))
+                        a_otl = int(_fnum(a_row.get("OTL") or a_row.get("g_otl"), 0))
+                        a_dec = a_w + a_l + a_otl
+                        a_win_pct = a_w / max(1, a_dec)
+                        d_score_cmp = _fnum(d_row.get("WarRoom_Score"), 0.0)
+                        a_score_cmp = _fnum(a_row.get("WarRoom_Score"), 0.0)
+                        d_form = _fnum(d_row.get("Form_FPTS") or d_row.get("Avg_FPTS"), 0.0)
+                        _net_ev = a_score_cmp - d_score_cmp
+                        has_g_stats = (a_sv > 0.0)
+                        if has_g_stats:
+                            d_sv = _fnum(d_row.get("SV_Pct") or d_row.get("g_sv"), 0.0)
+                            if d_sv > 1.5:
+                                d_sv = d_sv / 100.0
+                            quality_ok = (
+                                (a_sv >= 0.890 and a_form >= 6.5 and (d_sv <= 0.0 or a_sv >= (d_sv - 0.005)) and a_form >= (d_form - 0.5))
+                                or (a_sv >= 0.900 and a_win_pct >= 0.45)
+                            )
+                        else:
+                            quality_ok = (a_avg >= 6.5 and a_form >= 6.0) and (a_form >= (d_form - 0.5) or a_avg >= (d_avg + 0.5))
+                        min_g_ev = 4.5 if (d_avg >= 7.5 and d_status not in ("OUT", "IR", "LTIR", "SUSP")) else 3.5
+                        if a_gp < 8 or not quality_ok or _net_ev < min_g_ev:
+                            return False
+                        # 14-day playable-starts check (2 active goalie slots/night) to block heavy-slate collisions
+                        try:
+                            _rdf = locals().get("roster_df") if isinstance(locals().get("roster_df"), pd.DataFrame) else globals().get("roster_df")
+                            if isinstance(_rdf, pd.DataFrame) and not _rdf.empty:
+                                def _g_14d_starts(row):
+                                    s_tw = max(0.0, _fnum(row.get("Starts_ThisWk") or row.get("Exp_ThisWk"), 0.0))
+                                    s_nw = max(0.0, _fnum(row.get("Starts_NextWk") or row.get("Exp_NextWk"), 0.0))
+                                    return s_tw + s_nw
+                                _d_name = str(d_row.get("Player") or "").strip()
+                                _active_g = [r for _, r in _rdf.iterrows() if _is_goalie_row(r) and str(r.get("Slot") or "").strip() != "IR"]
+                                _base_daily = [0.0] * 14
+                                _sim_daily = [0.0] * 14
+                                for _gr in _active_g:
+                                    _gn = str(_gr.get("Player") or "").strip()
+                                    _st14 = _g_14d_starts(_gr)
+                                    _rate = min(1.0, _st14 / 14.0)
+                                    for _d in range(14):
+                                        _base_daily[_d] += _rate
+                                        if _gn != _d_name:
+                                            _sim_daily[_d] += _rate
+                                _a_st14 = _g_14d_starts(a_row)
+                                _a_rate = min(1.0, _a_st14 / 14.0)
+                                for _d in range(14):
+                                    _sim_daily[_d] += _a_rate
+                                _base_playable = sum(min(2.0, x) for x in _base_daily)
+                                _sim_playable = sum(min(2.0, x) for x in _sim_daily)
+                                if _sim_playable < (_base_playable - 0.15):
+                                    return False
+                        except Exception:
+                            pass
+                    return True
 
         _cur_g_cnt = sum(1 for _, r in roster_df.iterrows() if _is_goalie_row(r) and str(r.get("Slot", "")).strip() != "IR")
         _max_g_cap = int(slot_caps.get("Max_G", 4)) if isinstance(slot_caps, dict) else 4
@@ -1319,9 +1484,12 @@ def render_war_room(cfg):
         for _, _d_cand in drop_pool.iterrows():
             _d_is_g = _is_goalie_row(_d_cand)
             _cand_pool = actionable_fa
-            if _cur_g_cnt >= _max_g_cap and not _d_is_g:
-                _cand_pool = _cand_pool[[not _is_goalie_row(r) for _, r in _cand_pool.iterrows()]]
-            _cand_pool = _cand_pool[[_is_valid_waiver_swap(_d_cand, r) for _, r in _cand_pool.iterrows()]]
+            if _d_is_g:
+                _cand_pool = _cand_pool[[_is_goalie_row(r) and _is_valid_waiver_swap(_d_cand, r) for _, r in _cand_pool.iterrows()]]
+            else:
+                if _cur_g_cnt >= _max_g_cap:
+                    _cand_pool = _cand_pool[[not _is_goalie_row(r) for _, r in _cand_pool.iterrows()]]
+                _cand_pool = _cand_pool[[_is_valid_waiver_swap(_d_cand, r) for _, r in _cand_pool.iterrows()]]
             if not _cand_pool.empty:
                 top_drop = _d_cand
                 top_add = _cand_pool.iloc[0]
@@ -1334,7 +1502,7 @@ def render_war_room(cfg):
                         st.warning(_adv)
                 except Exception:
                     pass
-            st.info(f"🛡️ **Roster Hold ({rem_adds} Adds Left):** No waiver free agent currently clears your no-trade quality & 4-goalie cap guardrails over your active roster.")
+            st.info(f"🛡️ **Roster Hold ({rem_adds} Adds Left):** No waiver free agent clears your quality & 4-goalie cap guardrails right now; conserving bullets for next-week preload rather than wasting late-week adds.")
         else:
             net_gain = round(float(top_add["WarRoom_Score"]) - float(top_drop["WarRoom_Score"]), 1)
             is_urgent = bool(top_drop["Dead_Weight"]) or (net_gain >= 6.0)
@@ -1393,32 +1561,51 @@ def render_war_room(cfg):
                     if _cur_g_cnt >= _max_g_cap and not _d_is_g:
                         _fa_sub = _fa_sub[[not _is_goalie_row(r) for _, r in _fa_sub.iterrows()]]
                     _fa_sub = _fa_sub[[_is_valid_waiver_swap(_d_row, r) for _, r in _fa_sub.iterrows()]]
-                    for _, _a_row in _fa_sub.iterrows():
-                        _raw_g = round(float(_a_row["WarRoom_Score"]) - _d_score, 1)
-                        if _raw_g >= min_gain_req or (_d_row['Player'] == top_drop['Player'] and _a_row['Player'] == top_add['Player']):
-                            _cand_pairs.append((_raw_g, _d_row, _a_row))
-                _cand_pairs.sort(key=lambda x: x[0], reverse=True)
-                for _raw_g, _d_row, _a_row in _cand_pairs:
-                    _sim_df = _base_df[_base_df["Player"] != _d_row["Player"]].copy()
-                    _add_df = pd.DataFrame([_a_row]).copy()
-                    _add_df["Slot"] = "Bench"
-                    _add_df["Core_Hold"] = False
-                    _sim_df = pd.concat([_sim_df, _add_df], ignore_index=True)
-                    _sim_df, _ = audit_roster_bottlenecks_and_bench(_sim_df, games_by_date, rem_dates_this_wk, dates_next_wk, slot_caps, today_str, w_this, w_next)
-                    _sim_act = _sim_df[_sim_df["Slot"] != "IR"]
-                    _ev_d = round(float(_sim_act["WarRoom_Score"].sum()) - _base_ev_sum, 2)
-                    if _best_fallback is None or _ev_d > _best_fallback[0]:
-                        _best_fallback = (_ev_d, _raw_g, _d_row, _a_row)
-                    if _raw_g >= min_gain_req and _ev_d > 0:
-                        if _best_valid is None or _ev_d > _best_valid[0]:
-                            _best_valid = (_ev_d, _raw_g, _d_row, _a_row)
+            for _, _a_row in _fa_sub.iterrows():
+                _raw_g = round(float(_a_row["WarRoom_Score"]) - _d_score, 1)
+                _scarcity_mult = 1.25 if (max_adds <= 4 and rem_adds <= 2) else 1.0
+                _eff_min_gain = round(float(min_gain_req) * _scarcity_mult, 2)
+                if _raw_g >= _eff_min_gain or (_d_row['Player'] == top_drop['Player'] and _a_row['Player'] == top_add['Player']):
+                    _cand_pairs.append((_raw_g, _d_row, _a_row))
+            _cand_pairs.sort(key=lambda x: x[0], reverse=True)
+            for _raw_g, _d_row, _a_row in _cand_pairs:
+                _sim_df = _base_df[_base_df["Player"] != _d_row["Player"]].copy()
+                _add_df = pd.DataFrame([_a_row]).copy()
+                _add_df["Slot"] = "Bench"
+                _add_df["Core_Hold"] = False
+                _sim_df = pd.concat([_sim_df, _add_df], ignore_index=True)
+                _sim_df, _ = audit_roster_bottlenecks_and_bench(_sim_df, games_by_date, rem_dates_this_wk, dates_next_wk, slot_caps, today_str, w_this, w_next)
+                _sim_act = _sim_df[_sim_df["Slot"] != "IR"]
+                _ev_d = round(float(_sim_act["WarRoom_Score"].sum()) - _base_ev_sum, 2)
+                if _best_fallback is None or _ev_d > _best_fallback[0]:
+                    _best_fallback = (_ev_d, _raw_g, _d_row, _a_row)
+                if _raw_g >= _eff_min_gain and _ev_d > 0:
+                    if _best_valid is None or _ev_d > _best_valid[0]:
+                        _best_valid = (_ev_d, _raw_g, _d_row, _a_row)
                 if _best_valid is not None:
                     _sim_ev_delta, _best_raw, _win_drop, _win_add = _best_valid
                     drop_reason = _win_drop["Intel"] if _win_drop.get("Intel", "-") != "-" else (_win_drop["Alert"] if _win_drop.get("Alert", "-") != "-" else _win_drop["Role"])
-                    st.success(f"⚡ **Recommended Add/Drop ({rem_adds} Adds Left | {min_reserve} Reserved):** Drop **{_win_drop['Player']}** ({drop_reason} | {_win_drop['WarRoom_Score']} EV) ➔ Add **{_win_add['Player']}** ({_win_add['Pos']}, {_win_add['NHL']} | {_win_add['WarRoom_Score']} EV, **+{_sim_ev_delta:.2f} Sim EV**)")
+                    _d_g_tag = ""
+                    if _is_goalie_row(_win_drop) and any(k in _win_drop for k in ("g_sv", "SV_Pct", "g_w", "W")):
+                        _dw = int(_win_drop.get("g_w") if _win_drop.get("g_w") is not None else (_win_drop.get("W") or 0))
+                        _dl = int(_win_drop.get("g_l") if _win_drop.get("g_l") is not None else (_win_drop.get("L") or 0))
+                        _do = int(_win_drop.get("g_otl") if _win_drop.get("g_otl") is not None else (_win_drop.get("OTL") or 0))
+                        _dsv = float(_win_drop.get("g_sv") if _win_drop.get("g_sv") is not None else (_win_drop.get("SV_Pct") or 0.0))
+                    _d_g_tag = f" | {_dw}-{_dl}-{_do}, {_dsv:.3f} SV%"
+                    _a_g_tag = ""
+                    if _is_goalie_row(_win_add) and any(k in _win_add for k in ("g_sv", "SV_Pct", "g_w", "W")):
+                        _aw = int(_win_add.get("g_w") if _win_add.get("g_w") is not None else (_win_add.get("W") or 0))
+                        _al = int(_win_add.get("g_l") if _win_add.get("g_l") is not None else (_win_add.get("L") or 0))
+                        _ao = int(_win_add.get("g_otl") if _win_add.get("g_otl") is not None else (_win_add.get("OTL") or 0))
+                        _asv = float(_win_add.get("g_sv") if _win_add.get("g_sv") is not None else (_win_add.get("SV_Pct") or 0.0))
+                    _a_g_tag = f" | {_aw}-{_al}-{_ao}, {_asv:.3f} SV%"
+                    st.success(f"⚡ **Recommended Add/Drop ({rem_adds} Adds Left | {min_reserve} Reserved):** Drop **{_win_drop['Player']}** ({drop_reason}{_d_g_tag} | {_win_drop['WarRoom_Score']} EV) → Add **{_win_add['Player']}** ({_win_add['Pos']}, {_win_add['NHL']}{_a_g_tag} | {_win_add['WarRoom_Score']} EV, **+{_sim_ev_delta:.2f} Sim EV**)")
                 else:
                     _sim_ev_delta, _best_raw, _fb_drop, _fb_add = _best_fallback if _best_fallback is not None else (net_gain, net_gain, top_drop, top_add)
-                    st.info(f"⏳ **Patience Recommended ({'7 Next-Wk Adds Ready' if 'WEEK-AHEAD' in str(locals()) else f'{rem_adds} Adds Left'}):** Best available swap (**{_fb_add['Player']}** for **{_fb_drop['Player']}**) yields **{_sim_ev_delta:+.2f} Sim EV** (raw {_best_raw:+.1f} EV vs today's `+{min_gain_req}` EV pacing threshold). Save your bullet for a stronger schedule window.")
+                    if _sim_ev_delta <= 0:
+                        st.info(f"⏳ **Roster Hold Recommended ({rem_adds} Adds Left | {min_reserve} Reserved):** No same-position free-agent upgrade clears your quality and positive Sim EV thresholds right now. Hold your bullets for a stronger schedule window.")
+                    else:
+                        st.info(f"⏳ **Patience Recommended ({'7 Next-Wk Adds Ready' if 'WEEK-AHEAD' in str(locals()) else f'{rem_adds} Adds Left'}):** No positive-EV upgrade available; strongest look (**{_fb_add['Player']}** for **{_fb_drop['Player']}**) yields **{_sim_ev_delta:+.2f} Sim EV** (raw {_best_raw:+.1f} EV vs today's `+{min_gain_req}` EV pacing threshold). Save your bullet for a stronger schedule window.")
 
     # --- Goalie Starter Watch & 3-Goalie Jam Ultra-Intel Banner ---
     _pos_series = roster_df["Pos"].astype(str).str.strip() if "Pos" in roster_df.columns else roster_df.iloc[:, 0].astype(str)
@@ -1586,10 +1773,30 @@ def render_war_room(cfg):
     _check_names = (roster_df["Player"].dropna().tolist() if roster_df is not None and "Player" in roster_df.columns else []) + (actionable_fa["Player"].dropna().head(60).tolist() if "actionable_fa" in locals() and actionable_fa is not None and "Player" in actionable_fa.columns else [])
 
 
-    _wire_inj_map = wr_fetch_wire_injury_signals(_check_names)
+    try:
+        _raw_wire_inj = wr_fetch_wire_injury_signals(_check_names)
+        _wire_inj_map = _raw_wire_inj if isinstance(_raw_wire_inj, dict) else {}
+    except Exception:
+        _wire_inj_map = {}
     roster_df = wr_apply_wire_injury_overrides(roster_df, _wire_inj_map)
     if "actionable_fa" in locals() and actionable_fa is not None:
         actionable_fa = wr_apply_wire_injury_overrides(actionable_fa, _wire_inj_map)
+    # [SCHEDULE_EFFICIENCY_HOOKED_V1]
+    try:
+        if 'fa_df' in locals() and fa_df is not None and not fa_df.empty:
+            fa_df = _apply_schedule_efficiency(fa_df)
+        if 'actionable_fa' in locals() and actionable_fa is not None and not actionable_fa.empty:
+            actionable_fa = _apply_schedule_efficiency(actionable_fa)
+            if 'WarRoom_Score' in actionable_fa.columns:
+                actionable_fa = actionable_fa.sort_values('WarRoom_Score', ascending=False).reset_index(drop=True)
+    except Exception:
+        pass
+        # [SCHED_EFF_UI_COL_V1]
+        try:
+            if 'actionable_fa' in locals() and actionable_fa is not None and 'Sched_Eff_Mult' not in actionable_fa.columns:
+                actionable_fa['Sched_Eff_Mult'] = 1.0
+        except Exception:
+            pass
     # --- Pre-Lock Wire Injury Check (DTD (Wire) active lineup warning) ---
     if "roster_df" in locals() and roster_df is not None and not roster_df.empty and "Status" in roster_df.columns:
         _wire_active = roster_df[
@@ -1633,38 +1840,108 @@ def render_war_room(cfg):
             roster_df["Intel"] = roster_df.get("Intel_Tag", "-")
     else:
         roster_df["Intel"] = roster_df.get("Intel_Tag", "-")
+    # [REGRESSION_WIRED_V1]
+    def _apply_auto_regression(df):
+        if df is None or df.empty:
+            return df
+        import pandas as pd
+        df = compute_streak_regression_metrics(df)
+        if "WarRoom_Score" in df.columns and "Regressed_FPTS" in df.columns:
+            ws = pd.to_numeric(df["WarRoom_Score"], errors="coerce").fillna(0.0)
+            reg = pd.to_numeric(df["Regressed_FPTS"], errors="coerce").fillna(0.0)
+            form = pd.to_numeric(df.get("Form_FPTS", reg), errors="coerce").fillna(reg).where(lambda s: s > 0.5, 0.5)
+            ratio = (reg / form).clip(0.85, 1.15)
+            sig = df.get("Streak_Signal", "NEUTRAL").astype(str)
+            mult = sig.map(lambda s: 1.05 if ("BUY-LOW" in s or "REBOUND" in s) else (0.94 if ("SELL-HIGH" in s or "FADE" in s or "HEATER" in s) else 1.0))
+            df["WarRoom_Score"] = (ws * ratio * mult).round(2)
+        return df
+
+    try:
+        if 'roster_df' in locals():
+            roster_df = _apply_auto_regression(roster_df)
+        if 'fa_df' in locals():
+            fa_df = _apply_auto_regression(fa_df)
+        if 'actionable_fa' in locals():
+            actionable_fa = _apply_auto_regression(actionable_fa)
+            if actionable_fa is not None and not actionable_fa.empty and "WarRoom_Score" in actionable_fa.columns:
+                actionable_fa = actionable_fa.sort_values("WarRoom_Score", ascending=False).reset_index(drop=True)
+    except Exception:
+        pass
+
     t1, t2, t3, t4, t5 = st.tabs(["📋 My Roster & Timeline Audit", "🔥 Top Free Agents (Skaters + Goalie Upgrades)", "📅 Daily Slot Capacity & Off-Night Matrix", "🏒 Optimal Daily Lineup", "🎯 Draft War Room"])
     with t1:
             if "NHL" in roster_df.columns: roster_df["NHL"] = roster_df["NHL"].replace(_ESPN_TEAM_FIX)
-            st.dataframe(roster_df.sort_values(by=["Dead_Weight", "WarRoom_Score"], ascending=[False, False])[["Player", "NHL", "Pos", "Slot", "Status", "News_Timeline", "Today", "Live_Today", "Avg_FPTS", "Form_FPTS", "Form_Trend", "Starts_ThisWk", "Starts_NextWk", "WarRoom_Score", "Role", "Intel", "Alert"]], column_config=col_cfg, use_container_width=True, hide_index=True)
+            if {"Role", "Form_FPTS", "Avg_FPTS", "Starts_ThisWk", "Alert"}.issubset(roster_df.columns):
+                def _tag_alert(r):
+                    base = str(r.get("Alert") or "")
+                    role = str(r.get("Role") or "")
+                    avg_f = float(r.get("Avg_FPTS") or 0.0)
+                    form_f = float(r.get("Form_FPTS") or 0.0)
+                    st_wk = float(r.get("Starts_ThisWk") or 0.0)
+                    tag = ""
+                    if "STREAM" in role.upper() and avg_f > 0 and form_f < 0.85 * avg_f and st_wk <= 2:
+                        tag = "DROP WATCH"
+                    elif avg_f > 0 and form_f > 1.25 * avg_f and _wr_sustain_factor(r) < 1.0:
+                        tag = "SELL HIGH"
+                    if tag and tag not in base:
+                        return f"{base} | {tag}".strip(" |")
+                    return base
+                roster_df["Alert"] = roster_df.apply(_tag_alert, axis=1)
+            st.dataframe(roster_df.sort_values(by=["Dead_Weight", "WarRoom_Score"], ascending=[False, False])[["Player", "NHL", "Pos", "Slot", "Status", "Share_Pct", "Exp_ThisWk", "Exp_NextWk", "News_Timeline", "Today", "Live_Today", "Avg_FPTS", "Form_FPTS", "Form_Trend", "Starts_ThisWk", "Starts_NextWk", "WarRoom_Score", "Role", "Intel", "Alert", "Regressed_FPTS", "Streak_Signal"]], column_config=col_cfg, use_container_width=True, hide_index=True)
     
     if actionable_fa is not None and "NHL" in actionable_fa.columns: actionable_fa["NHL"] = actionable_fa["NHL"].replace(_ESPN_TEAM_FIX)
     if _ip is not None and actionable_fa is not None and not actionable_fa.empty:
         try:
-            _mp_fa = _ip.fetch_moneypuck_skater_metrics()
-            _gm_fa = _ip.fetch_goalie_matchup_adjustments(today_str).get("team_mult", {})
             def _apply_fa_intel(r):
                 base_wr = float(r.get("WarRoom_Score", 0.0) or 0.0)
-                if str(r.get("Pos", "")) == "Goalie" or str(r.get("Grp", "")) == "G":
+                if _is_goalie_row(r):
                     m = float(_gm_fa.get(str(r.get("NHL", "")).upper().strip(), 1.0))
                     tag = f"M-Up x{m:.2f}" if abs(m - 1.0) >= 0.01 else "-"
-                    return pd.Series([round(base_wr * m, 2), tag])
+                    return pd.Series([round(base_wr * m, 2), _format_fa_intel(r, tag)], index=["WarRoom_Score", "Intel"])
                 pk = "".join(c for c in str(r.get("Player", "")).lower() if c.isalnum())
                 info = _mp_fa.get(pk, {})
                 mult = float(info.get("mult", 1.0))
                 tag = info.get("tag", "-")
-                return pd.Series([round(base_wr * mult, 2), tag])
+                return pd.Series([round(base_wr * mult, 2), _format_fa_intel(r, tag)], index=["WarRoom_Score", "Intel"])
             actionable_fa[["WarRoom_Score", "Intel"]] = actionable_fa.apply(_apply_fa_intel, axis=1)
         except Exception:
-            if "Intel" not in actionable_fa.columns:
-                actionable_fa["Intel"] = "-"
+            pass
     with t2:
         if actionable_fa is not None and not actionable_fa.empty:
+            try:
+                actionable_fa["Role"] = actionable_fa.apply(_classify_fa_role, axis=1)
+                if "Intel" in actionable_fa.columns:
+                    actionable_fa["Intel"] = actionable_fa.apply(lambda r: _format_fa_intel(r, r.get("Intel", "")), axis=1)
+            except Exception:
+                pass
             actionable_fa = wr_weight_goalie_war_score(actionable_fa)
+            if "WarRoom_Score" in actionable_fa.columns and "Avg_FPTS" in actionable_fa.columns and "Form_FPTS" in actionable_fa.columns:
+                _s_mult = actionable_fa.apply(_wr_sustain_factor, axis=1)
+                actionable_fa["WarRoom_Score"] = (actionable_fa["WarRoom_Score"].astype(float) * _s_mult).round(2)
             if "WarRoom_Score" in actionable_fa.columns:
                 actionable_fa = actionable_fa.sort_values(by="WarRoom_Score", ascending=False)
         _render_what_if_sandbox(roster_df, actionable_fa, games_by_date, rem_dates_this_wk, dates_next_wk, slot_caps, today_str, w_this, w_next)
-        st.dataframe(actionable_fa[["Player", "NHL", "Pos", "Status", "News_Timeline", "Today", "GP", "Avg_FPTS", "Form_FPTS", "Form_Trend", "Starts_ThisWk", "Starts_NextWk", "NextWk_Off", "WarRoom_Score", "Role", "Intel", "Alert"]].head(60), column_config=col_cfg, use_container_width=True, hide_index=True)
+        actionable_fa["Role"] = actionable_fa.apply(_classify_fa_role, axis=1)
+        actionable_fa["Intel"] = actionable_fa.apply(lambda r: _format_fa_intel(r, r.get("Intel", "")), axis=1)
+        try:
+            _g_map = globals().get("dep") or locals().get("dep") or {}
+            if isinstance(_g_map, dict) and _g_map:
+                def _hydrate_g(r):
+                    if not _row_is_goalie(r):
+                        return r
+                    raw_name = str(r.get("Player") or "").strip().lower()
+                    key = " ".join(w for w in "".join(c if c.isalnum() or c.isspace() else " " for c in raw_name).split())
+                    info = _g_map.get(key)
+                    if not isinstance(info, dict) or not info.get("is_g"):
+                        return r
+                    for col in ("g_gp", "g_w", "g_l", "g_otl", "g_sv", "g_gaa"):
+                        if col in info and _safe_num(r.get(col), float, 0.0) == 0.0:
+                            r[col] = info[col]
+                    return r
+                actionable_fa = actionable_fa.apply(_hydrate_g, axis=1)
+        except Exception:
+            pass
+        st.dataframe(actionable_fa[["Player", "NHL", "Pos", "Status", "News_Timeline", "Today", "GP", "Avg_FPTS", "Form_FPTS", "Form_Trend", "Starts_ThisWk", "Starts_NextWk", "NextWk_Off", "WarRoom_Score", "Role", "Intel", "Alert", "Regressed_FPTS", "Streak_Signal"]].head(60), column_config=col_cfg, use_container_width=True, hide_index=True)
     with t3:
         st.dataframe(pd.DataFrame([{"Date": d, "NHL Games": games_by_date[d]["count"], "Off-Night?": "✅ YES" if games_by_date[d]["is_off_night"] else "Heavy Slate"} for d in sorted(games_by_date.keys())]), use_container_width=True, hide_index=True)
     with t4:
@@ -1759,6 +2036,25 @@ def wr_fetch_nhl_gamecenter_starters(today_str=None):
     return out
 
 
+
+def _wr_sustain_factor(row):
+    pos = str(row.get("Pos", "") or "").upper()
+    if "G" in pos and "D" not in pos and "F" not in pos:
+        return 1.0
+    avg_f = float(row.get("Avg_FPTS") or 0.0)
+    form_f = float(row.get("Form_FPTS") or 0.0)
+    if avg_f <= 0 or form_f <= 0:
+        return 1.0
+    sog_col = "SOG_PG" if "SOG_PG" in row else ("SOG/GP" if "SOG/GP" in row else None)
+    sog_pg = float(row.get(sog_col) or 99.0) if sog_col else 99.0
+    floor = 1.60 if "D" in pos else 2.00
+    ratio = form_f / avg_f
+    if sog_pg < floor and ratio > 1.25:
+        return 0.90
+    if sog_pg < floor and ratio > 1.15:
+        return 0.95
+    return 1.0
+
 def wr_weight_goalie_war_score(df, gp_col="GP", team_gp_col="Team_GP", score_col="WarRoom_Score", pos_col="Pos"):
     """Discount small-sample backup/tandem goalies by estimated start share (floor 0.35x)."""
     if df is None or getattr(df, "empty", True) or score_col not in df.columns or pos_col not in df.columns:
@@ -1818,72 +2114,180 @@ def _wr_fetch_single_wire_signal(raw_name: str):
                 return pname, {"status": "DTD", "injury": short_note, "return": ""}
     except Exception:
         pass
-    return pname, None
 
-
-def wr_fetch_wire_injury_signals(player_names=None):
-    """Fetch wire injury signals concurrently across full roster + top 60 free agents."""
-    from concurrent.futures import ThreadPoolExecutor
-    names = list(dict.fromkeys([str(n).strip() for n in (player_names or []) if str(n).strip()]))[:80]
-    signals = {}
-    if not names:
-        return signals
-    with ThreadPoolExecutor(max_workers=12) as ex:
-        for pname, hit in ex.map(_wr_fetch_single_wire_signal, names):
-            if pname and hit:
-                signals[pname] = hit
-    return signals
-
-
-def wr_apply_wire_injury_overrides(df, wire_map=None):
-    """Override blank/stale ESPN Status when per-player wire news flags DTD/exit/held-out."""
-    if df is None or getattr(df, "empty", True) or "Player" not in df.columns:
+# [REGRESSION_ENGINE_V1]
+def compute_streak_regression_metrics(df):
+    """
+    Position-calibrated Bayesian shrinkage (Regressed_FPTS) and
+    buy-low / sell-high tags (Streak_Signal) for Forwards, Defensemen, and Goalies.
+    """
+    if df is None or df.empty:
         return df
     out = df.copy()
-    w_map = wire_map if isinstance(wire_map, dict) else {}
-    dtd_terms = ("won't return", "left game", "day-to-day", "undisclosed", "lower-body", "upper-body", "game-time", "doubtful", "questionable")
-    hold_terms = ("held out", "too soon", "until he is 100%", "no timetable", "missed practice", "missed morning skate", "not on the ice", "expected to miss")
+    import pandas as pd
 
-    for idx, row in out.iterrows():
-        pname = str(row.get("Player", "")).strip().lower()
-        cur_st = str(row.get("Status", "")).strip().upper()
-        news = str(row.get("News_Timeline", "")).strip()
-        news_lc = news.lower()
-        w_hit = w_map.get(pname)
+    avg_s = pd.to_numeric(out.get("Avg_FPTS", 0), errors="coerce").fillna(0.0)
+    form_s = pd.to_numeric(out.get("Form_FPTS", avg_s), errors="coerce").fillna(avg_s)
+    gp_s = pd.to_numeric(out.get("GP", 15), errors="coerce").fillna(15.0).clip(lower=1.0)
 
-        if cur_st in ("", "ACTIVE", "HEALTHY", "NONE"):
-            _clear_terms = ("good to go", "will return", "returns to", "in the lineup", "will play", "activated", "cleared to play", "ret ")
-            _w_inj_lc = str(w_hit.get("injury", "") if w_hit else "").lower()
-            _combined_wire = f"{news_lc} {_w_inj_lc}"
-            from datetime import datetime as _dt; from zoneinfo import ZoneInfo as _ZI; _today_wd = _dt.now(_ZI("America/New_York")).strftime("%A").lower()
-            _other_wds = [d for d in ("monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday") if d != _today_wd]
-            _stale_out = ("ruled out" in _combined_wire) and any(d in _combined_wire for d in _other_wds) and (_today_wd not in _combined_wire)
-            _is_cleared = any(c in _combined_wire for c in _clear_terms) or _stale_out
-            if w_hit and not _is_cleared:
-                w_st = w_hit.get("status", "DTD") or "DTD"
-                w_inj = w_hit.get("injury", "")
-                out.at[idx, "Status"] = f"{w_st} (Wire)"
-                if news in ("", "-"):
-                    out.at[idx, "News_Timeline"] = f"Wire: {w_inj}" if w_inj else f"Wire: {w_st}"
-                if "WarRoom_Score" in out.columns:
-                    try:
-                        out.at[idx, "WarRoom_Score"] = round(float(out.at[idx, "WarRoom_Score"] or 0) * 0.72, 2)
-                    except Exception:
-                        pass
-            elif (not _is_cleared) and any(t in news_lc for t in dtd_terms):
-                out.at[idx, "Status"] = "DTD (Wire)"
-                if "WarRoom_Score" in out.columns:
-                    try:
-                        out.at[idx, "WarRoom_Score"] = round(float(out.at[idx, "WarRoom_Score"] or 0) * 0.72, 2)
-                    except Exception:
-                        pass
-        elif cur_st in ("IR", "OUT", "O", "DTD"):
-            w_txt = (w_hit.get("injury", "") if w_hit else "") + " " + news
-            if any(t in w_txt.lower() for t in hold_terms) and "HOLD IR" not in news:
-                base_n = w_hit.get("injury") if (w_hit and news in ("", "-")) else news
-                out.at[idx, "News_Timeline"] = f"HOLD IR | {base_n}" if base_n not in ("", "-") else "HOLD IR (Awaiting skate)"
+    # Bayesian shrinkage toward season baseline based on sample size
+    prior_k = 12.0
+    w_form = (gp_s / (gp_s + prior_k)).clip(0.15, 0.70)
+    regressed = (w_form * form_s) + ((1.0 - w_form) * avg_s)
+    out["Regressed_FPTS"] = regressed.round(2)
+
+    denom = avg_s.where(avg_s > 0.5, 0.5)
+    ratio = (form_s - avg_s) / denom
+
+    pos_col = next((c for c in ("Pos", "Position", "pos") if c in out.columns), None)
+    role_col = next((c for c in ("Role", "role") if c in out.columns), None)
+    sog_col = next((c for c in ("SOG_PG", "SOG/GP", "sog_pg") if c in out.columns), None)
+    toi_col = next((c for c in ("toi_m", "TOI", "TOI_M") if c in out.columns), None)
+    gaa_col = next((c for c in ("GAA", "g_gaa", "goalsAgainstAverage") if c in out.columns), None)
+    sv_col = next((c for c in ("SV_Pct", "g_sv", "SV%", "savePct") if c in out.columns), None)
+    sh_col = next((c for c in ("SH_Pct", "S%", "Shooting_Pct") if c in out.columns), None)
+    pdo_col = next((c for c in ("PDO", "oiPDO") if c in out.columns), None)
+    intel_s = out.get("Intel", "").astype(str) if "Intel" in out.columns else pd.Series("", index=out.index)
+    starts_s = pd.to_numeric(out.get("Starts_ThisWk", 0), errors="coerce").fillna(0.0)
+
+    signals = []
+    for idx in out.index:
+        r = float(ratio.loc[idx])
+        pos = str(out.loc[idx, pos_col]).upper() if pos_col else ""
+        role = str(out.loc[idx, role_col]).upper() if role_col else ""
+        combined_tag = f"{pos} {role}"
+
+        is_g = ("GOALIE" in combined_tag) or (pos.strip() == "G") or ("/G" in pos) or ("G/" in pos)
+        is_d = (not is_g) and (("DEFENSE" in combined_tag) or (pos.strip() == "D") or ("/D" in pos) or ("D/" in pos))
+
+        tag = "NEUTRAL"
+
+        if is_g:
+            gaa_val = pd.to_numeric(out.loc[idx, gaa_col], errors="coerce") if gaa_col else None
+            sv_raw = pd.to_numeric(out.loc[idx, sv_col], errors="coerce") if sv_col else None
+            sv_val = (sv_raw / 100.0) if (sv_raw is not None and pd.notna(sv_raw) and sv_raw > 1.5) else sv_raw
+            st_wk = float(starts_s.loc[idx])
+
+            good_sv = (sv_val is not None and pd.notna(sv_val) and sv_val >= 0.895)
+            poor_sv = (sv_val is not None and pd.notna(sv_val) and sv_val < 0.890)
+            good_gaa = (gaa_val is not None and pd.notna(gaa_val) and gaa_val <= 2.90)
+            poor_gaa = (gaa_val is not None and pd.notna(gaa_val) and gaa_val >= 3.25)
+
+            has_eff = good_sv or good_gaa
+            has_work = st_wk >= 2
+
+            if r >= 0.20:
+                tag = "REAL BREAKOUT (HOLD)" if (has_work and has_eff) else "SELL-HIGH / HOT STREAK"
+            elif r <= -0.18:
+                if has_work and (has_eff or (sv_val is None and gaa_val is None)):
+                    tag = "BUY-LOW / VOLUME REBOUND"
+                elif poor_sv or poor_gaa or st_wk <= 1:
+                    tag = "COLD / LOW VOL"
+        else:
+            intel = str(intel_s.loc[idx])
+            is_pp1 = "PP1" in intel
+            is_hot_sh = "HotSH" in intel
+
+            sog_val = pd.to_numeric(out.loc[idx, sog_col], errors="coerce") if sog_col else None
+            toi_val = pd.to_numeric(out.loc[idx, toi_col], errors="coerce") if toi_col else None
+
+            sog_hi = 1.8 if is_d else 2.5
+            sog_lo = 1.3 if is_d else 2.2
+            toi_hi = 21.0 if is_d else 18.0
+
+            has_sog = sog_val is not None and pd.notna(sog_val)
+            has_toi = toi_val is not None and pd.notna(toi_val)
+            has_vol_cols = has_sog or has_toi or ("PP1" in intel) or ("PP2" in intel)
+
+            has_high_vol = bool(
+                is_pp1
+                or (has_sog and sog_val >= sog_hi)
+                or (has_toi and toi_val >= toi_hi)
+            )
+            has_low_vol = bool(
+                (has_sog and sog_val < sog_lo)
+                and not is_pp1
+            )
+
+            if r >= 0.15:
+                if is_hot_sh and has_low_vol:
+                    tag = "UNSUSTAINABLE HEATER (FADE)"
+                elif has_high_vol and not is_hot_sh:
+                    tag = "REAL BREAKOUT (HOLD)"
+                elif r >= 0.25 or is_hot_sh:
+                    tag = "SELL-HIGH / HOT STREAK"
+            elif r <= -0.15:
+                if has_high_vol:
+                    tag = "BUY-LOW / VOLUME REBOUND"
+                elif not has_vol_cols and float(starts_s.loc[idx]) >= 2:
+                    tag = "BUY-LOW / VOLUME REBOUND"
+                else:
+                    tag = "COLD / LOW VOL"
+
+            if sh_col is not None:
+                sh = pd.to_numeric(out.loc[idx, sh_col], errors="coerce")
+                if pd.notna(sh):
+                    if sh >= (9.5 if is_d else 18.0) and r > 0.10:
+                        tag = "HOT S% (FADE)"
+                    elif sh <= (3.0 if is_d else 6.5) and r < -0.05:
+                        tag = "LOW S% (REBOUND)"
+
+            if pdo_col is not None:
+                pdo = pd.to_numeric(out.loc[idx, pdo_col], errors="coerce")
+                if pd.notna(pdo):
+                    if pdo >= 103.5:
+                        tag = "HIGH PDO (FADE)"
+                    elif pdo <= 96.5:
+                        tag = "LOW PDO (REBOUND)"
+
+        signals.append(tag)
+
+    out["Streak_Signal"] = signals
     return out
 
-def render_draft_war_room_tab(cfg):
-    from draft_engine import render_draft_war_room
-    render_draft_war_room(cfg)
+# [SCHEDULE_EFFICIENCY_V1]
+def _apply_schedule_efficiency(df):
+    """
+    Compressed-week schedule-efficiency adjustment for free agents:
+    weights open-slot / off-night games and goalie start volume with a
+    clamped multiplier (0.92x - 1.10x) before re-sorting.
+    """
+    if df is None or getattr(df, "empty", True):
+        return df
+    import pandas as pd
+    out = df.copy()
+    if "WarRoom_Score" not in out.columns:
+        return out
+
+    ws = pd.to_numeric(out["WarRoom_Score"], errors="coerce")
+    mult = pd.Series(1.0, index=out.index, dtype="float64")
+
+    if "Starts_ThisWk" in out.columns:
+        st = pd.to_numeric(out["Starts_ThisWk"], errors="coerce").fillna(0.0)
+        pos_s = out.get("Pos", "").astype(str).str.upper() if "Pos" in out.columns else pd.Series("", index=out.index)
+        role_s = out.get("Role", "").astype(str).str.upper() if "Role" in out.columns else pd.Series("", index=out.index)
+        combined = pos_s + " " + role_s
+        is_g = combined.str.contains("GOALIE|\bG\b|/G|G/", regex=True)
+        mult = mult.where(~(is_g & (st >= 2)), mult * 1.04)
+        mult = mult.where(~(is_g & (st == 0)), mult * 0.95)
+
+    for col in ("OffNight_Games", "Open_Slot_Games", "Eff_Games", "NextWk_Off"):
+        if col in out.columns:
+            eff = pd.to_numeric(out[col], errors="coerce").fillna(0.0)
+            mult = mult * (1.0 + (eff.clip(0, 4) * 0.015))
+            break
+
+    mult = mult.clip(0.92, 1.10)
+    out["Sched_Eff_Mult"] = mult.round(3)
+    out["WarRoom_Score"] = (ws * mult).round(2)
+    return out
+
+try:
+    if "fa_df" in locals():
+        fa_df = _apply_schedule_efficiency(fa_df)
+    if "actionable_fa" in locals():
+        actionable_fa = _apply_schedule_efficiency(actionable_fa)
+        if actionable_fa is not None and not actionable_fa.empty and "WarRoom_Score" in actionable_fa.columns:
+            actionable_fa = actionable_fa.sort_values("WarRoom_Score", ascending=False).reset_index(drop=True)
+except Exception:
+    pass
