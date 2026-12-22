@@ -2291,3 +2291,8 @@ try:
             actionable_fa = actionable_fa.sort_values("WarRoom_Score", ascending=False).reset_index(drop=True)
 except Exception:
     pass
+
+# [WIRE_OVERRIDE_GUARD_V1]
+if 'wr_apply_wire_injury_overrides' not in globals():
+    def wr_apply_wire_injury_overrides(df, _inj_map=None):
+        return df
