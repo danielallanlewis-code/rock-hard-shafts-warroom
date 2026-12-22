@@ -1561,27 +1561,27 @@ def render_war_room(cfg):
                     if _cur_g_cnt >= _max_g_cap and not _d_is_g:
                         _fa_sub = _fa_sub[[not _is_goalie_row(r) for _, r in _fa_sub.iterrows()]]
                     _fa_sub = _fa_sub[[_is_valid_waiver_swap(_d_row, r) for _, r in _fa_sub.iterrows()]]
-            for _, _a_row in _fa_sub.iterrows():
-                _raw_g = round(float(_a_row["WarRoom_Score"]) - _d_score, 1)
-                _scarcity_mult = 1.25 if (max_adds <= 4 and rem_adds <= 2) else 1.0
-                _eff_min_gain = round(float(min_gain_req) * _scarcity_mult, 2)
-                if _raw_g >= _eff_min_gain or (_d_row['Player'] == top_drop['Player'] and _a_row['Player'] == top_add['Player']):
-                    _cand_pairs.append((_raw_g, _d_row, _a_row))
-            _cand_pairs.sort(key=lambda x: x[0], reverse=True)
-            for _raw_g, _d_row, _a_row in _cand_pairs:
-                _sim_df = _base_df[_base_df["Player"] != _d_row["Player"]].copy()
-                _add_df = pd.DataFrame([_a_row]).copy()
-                _add_df["Slot"] = "Bench"
-                _add_df["Core_Hold"] = False
-                _sim_df = pd.concat([_sim_df, _add_df], ignore_index=True)
-                _sim_df, _ = audit_roster_bottlenecks_and_bench(_sim_df, games_by_date, rem_dates_this_wk, dates_next_wk, slot_caps, today_str, w_this, w_next)
-                _sim_act = _sim_df[_sim_df["Slot"] != "IR"]
-                _ev_d = round(float(_sim_act["WarRoom_Score"].sum()) - _base_ev_sum, 2)
-                if _best_fallback is None or _ev_d > _best_fallback[0]:
-                    _best_fallback = (_ev_d, _raw_g, _d_row, _a_row)
-                if _raw_g >= _eff_min_gain and _ev_d > 0:
-                    if _best_valid is None or _ev_d > _best_valid[0]:
-                        _best_valid = (_ev_d, _raw_g, _d_row, _a_row)
+                    for _, _a_row in _fa_sub.iterrows():
+                        _raw_g = round(float(_a_row["WarRoom_Score"]) - _d_score, 1)
+                        _scarcity_mult = 1.25 if (max_adds <= 4 and rem_adds <= 2) else 1.0
+                        _eff_min_gain = round(float(min_gain_req) * _scarcity_mult, 2)
+                        if _raw_g >= _eff_min_gain or (_d_row['Player'] == top_drop['Player'] and _a_row['Player'] == top_add['Player']):
+                            _cand_pairs.append((_raw_g, _d_row, _a_row))
+                _cand_pairs.sort(key=lambda x: x[0], reverse=True)
+                for _raw_g, _d_row, _a_row in _cand_pairs:
+                    _sim_df = _base_df[_base_df["Player"] != _d_row["Player"]].copy()
+                    _add_df = pd.DataFrame([_a_row]).copy()
+                    _add_df["Slot"] = "Bench"
+                    _add_df["Core_Hold"] = False
+                    _sim_df = pd.concat([_sim_df, _add_df], ignore_index=True)
+                    _sim_df, _ = audit_roster_bottlenecks_and_bench(_sim_df, games_by_date, rem_dates_this_wk, dates_next_wk, slot_caps, today_str, w_this, w_next)
+                    _sim_act = _sim_df[_sim_df["Slot"] != "IR"]
+                    _ev_d = round(float(_sim_act["WarRoom_Score"].sum()) - _base_ev_sum, 2)
+                    if _best_fallback is None or _ev_d > _best_fallback[0]:
+                        _best_fallback = (_ev_d, _raw_g, _d_row, _a_row)
+                    if _raw_g >= _eff_min_gain and _ev_d > 0:
+                        if _best_valid is None or _ev_d > _best_valid[0]:
+                            _best_valid = (_ev_d, _raw_g, _d_row, _a_row)
                 if _best_valid is not None:
                     _sim_ev_delta, _best_raw, _win_drop, _win_add = _best_valid
                     drop_reason = _win_drop["Intel"] if _win_drop.get("Intel", "-") != "-" else (_win_drop["Alert"] if _win_drop.get("Alert", "-") != "-" else _win_drop["Role"])
@@ -1591,14 +1591,14 @@ def render_war_room(cfg):
                         _dl = int(_win_drop.get("g_l") if _win_drop.get("g_l") is not None else (_win_drop.get("L") or 0))
                         _do = int(_win_drop.get("g_otl") if _win_drop.get("g_otl") is not None else (_win_drop.get("OTL") or 0))
                         _dsv = float(_win_drop.get("g_sv") if _win_drop.get("g_sv") is not None else (_win_drop.get("SV_Pct") or 0.0))
-                    _d_g_tag = f" | {_dw}-{_dl}-{_do}, {_dsv:.3f} SV%"
+                        _d_g_tag = f" | {_dw}-{_dl}-{_do}, {_dsv:.3f} SV%"
                     _a_g_tag = ""
                     if _is_goalie_row(_win_add) and any(k in _win_add for k in ("g_sv", "SV_Pct", "g_w", "W")):
                         _aw = int(_win_add.get("g_w") if _win_add.get("g_w") is not None else (_win_add.get("W") or 0))
                         _al = int(_win_add.get("g_l") if _win_add.get("g_l") is not None else (_win_add.get("L") or 0))
                         _ao = int(_win_add.get("g_otl") if _win_add.get("g_otl") is not None else (_win_add.get("OTL") or 0))
                         _asv = float(_win_add.get("g_sv") if _win_add.get("g_sv") is not None else (_win_add.get("SV_Pct") or 0.0))
-                    _a_g_tag = f" | {_aw}-{_al}-{_ao}, {_asv:.3f} SV%"
+                        _a_g_tag = f" | {_aw}-{_al}-{_ao}, {_asv:.3f} SV%"
                     st.success(f"⚡ **Recommended Add/Drop ({rem_adds} Adds Left | {min_reserve} Reserved):** Drop **{_win_drop['Player']}** ({drop_reason}{_d_g_tag} | {_win_drop['WarRoom_Score']} EV) → Add **{_win_add['Player']}** ({_win_add['Pos']}, {_win_add['NHL']}{_a_g_tag} | {_win_add['WarRoom_Score']} EV, **+{_sim_ev_delta:.2f} Sim EV**)")
                 else:
                     _sim_ev_delta, _best_raw, _fb_drop, _fb_add = _best_fallback if _best_fallback is not None else (net_gain, net_gain, top_drop, top_add)
