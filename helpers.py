@@ -631,6 +631,7 @@ def _append_alert(existing_alert, new_msg):
     return f"{existing_alert} | {new_msg}"
 
 def audit_roster_bottlenecks_and_bench(roster_df, games_by_date, rem_dates_this_wk, dates_next_wk, slot_caps, today_str, w_this=0.15, w_next=0.85):
+    roster_df = roster_df.copy()
     benched_this_map = {idx: 0 for idx in roster_df.index}
     benched_next_map = {idx: 0 for idx in roster_df.index}
     active_pool = roster_df[(roster_df["Slot"] != "IR") & (roster_df["Est_Days_Out"] <= 7)].copy()
@@ -657,17 +658,27 @@ def audit_roster_bottlenecks_and_bench(roster_df, games_by_date, rem_dates_this_
                 benched_next_map[idx] += 1
 
     for idx, row in roster_df.iterrows():
+        _is_g_row = str(row.get("Grp", "")).strip() == "G" or str(row.get("Pos", "")).strip() in ("G", "Goalie")
+        _sh_raw = str(row.get("Share_Pct", "") or "").replace("%", "").strip()
+        try:
+            _g_share = max(0.25, min(0.95, float(_sh_raw) / 100.0)) if _sh_raw else 0.55
+        except Exception:
+            _g_share = 0.55
+        _overflow_credit = (1.0 - _g_share) * 0.85 if _is_g_row else 0.0
+
         raw_this = int(row["Starts_ThisWk"])
         b_this = int(benched_this_map[idx])
+        eff_this = max(0.0, raw_this - b_this + (b_this * _overflow_credit))
         actual_this = max(0, raw_this - b_this)
         roster_df.at[idx, "Starts_ThisWk"] = actual_this
-        new_this_ev = round(float(row["ThisWk_EV"]) * (actual_this / float(raw_this)), 2) if (raw_this > 0 and b_this > 0) else float(row["ThisWk_EV"])
+        new_this_ev = round(float(row["ThisWk_EV"]) * (eff_this / float(raw_this)), 2) if (raw_this > 0 and b_this > 0) else float(row["ThisWk_EV"])
 
         raw_next = int(row["Starts_NextWk"])
         b_next = int(benched_next_map[idx])
+        eff_next = max(0.0, raw_next - b_next + (b_next * _overflow_credit))
         actual_next = max(0, raw_next - b_next)
         roster_df.at[idx, "Starts_NextWk"] = actual_next
-        new_next_ev = round(float(row["NextWk_EV"]) * (actual_next / float(raw_next)), 2) if (raw_next > 0 and b_next > 0) else float(row["NextWk_EV"])
+        new_next_ev = round(float(row["NextWk_EV"]) * (eff_next / float(raw_next)), 2) if (raw_next > 0 and b_next > 0) else float(row["NextWk_EV"])
 
         roster_df.at[idx, "ThisWk_EV"] = new_this_ev
         roster_df.at[idx, "NextWk_EV"] = new_next_ev
@@ -1238,6 +1249,36 @@ def render_war_room(cfg):
     mode_label, w_this, w_next, _, mode_desc = get_matchup_strategy_mode(proj_margin, weekday_idx, todays_roster_locked, adds_left=rem_adds)
     st.info(f"**Active Strategy Mode: {mode_label}** *(Weights: {int(w_this*100)}% This Wk / {int(w_next*100)}% Next Wk | Add/Drop Lock: {puck_drop_str})* — {mode_desc}")
 
+    # --- Engine v2 Read-Only Shadow Card (Monte Carlo Win% + Dynamic Hurdle) ---
+    try:
+        from engine_v2 import build_engine_v2_shadow_summary
+        _v2_shadow = build_engine_v2_shadow_summary(
+            my_live_score=my_score,
+            opp_live_score=opp_score,
+            my_proj_final=proj_my,
+            opp_proj_final=proj_opp,
+            my_rem_starts=(my_starts_today + my_fut_starts),
+            opp_rem_starts=(opp_starts_today + opp_fut_starts),
+            adds_remaining=rem_adds,
+            reserved_adds=2,
+            days_left_in_matchup=max(1, 7 - int(weekday_idx)),
+        )
+        with st.expander("🧠 Engine v2 Shadow (Monte Carlo Win% — Read-Only)", expanded=False):
+            _sc1, _sc2, _sc3, _sc4 = st.columns(4)
+            _sc1.metric("Win Prob (10k sims)", f"{_v2_shadow['win_prob_pct']}%")
+            _sc2.metric("Sim Proj Margin", f"{_v2_shadow['proj_margin']:+.1f}")
+            _sc3.metric("P10–P90 Range", _v2_shadow["p10_p90"])
+            _sc4.metric("Add Hurdle", f"+{_v2_shadow['dynamic_hurdle_pct']}% Win%", f"{_v2_shadow['usable_adds']} usable adds")
+            try:
+                _v2_adj_map = v2_compute_adjusted_ev_map(roster_df if "roster_df" in locals() else None, fa_df if "fa_df" in locals() else None)
+                if _v2_adj_map:
+                    _v2_top = sorted(_v2_adj_map.items(), key=lambda x: -x[1])[:4]
+                    st.caption("Stage 1 EB/Adj EV Top: " + ", ".join(f"{n} ({v:.2f})" for n, v in _v2_top))
+            except Exception:
+                pass
+    except Exception as _v2_exc:
+        st.caption(f"Engine v2 shadow unavailable: {_v2_exc}")
+
     if weekday_idx == 6:
         if rem_adds > 0:
             if "WEEK-AHEAD QUEUE" not in str(locals()):
@@ -1251,6 +1292,7 @@ def render_war_room(cfg):
     open_slots = compute_daily_open_slots(my_team.roster, games_by_date, [today_str] + after_today + dates_next_wk, slot_caps)
     roster_df = pd.DataFrame(evaluate_players(my_team.roster, games_by_date, rem_dates_this_wk, dates_next_wk, open_slots, today_str, todays_team_locks, w_this, w_next, True, fpts_map, live_map, news_map, team_gp_map))
     if "NHL" in roster_df.columns: roster_df["NHL"] = roster_df["NHL"].map(_norm_nhl_val)
+    _pre_audit_roster_df = roster_df.copy()
     roster_df, bench_alerts = audit_roster_bottlenecks_and_bench(roster_df, games_by_date, rem_dates_this_wk, dates_next_wk, slot_caps, today_str, w_this, w_next)
     fa_df = pd.DataFrame(evaluate_players(free_agents, games_by_date, rem_dates_this_wk, dates_next_wk, open_slots, today_str, todays_team_locks, w_this, w_next, False, fpts_map, live_map, news_map, team_gp_map))
 
@@ -1525,8 +1567,8 @@ def render_war_room(cfg):
                     _base_act = roster_df[roster_df["Slot"] != "IR"]
                     _pre_base_ev = float(_base_act["WarRoom_Score"].sum())
                     _d_score = float(d_r.get("WarRoom_Score", 0.0) or 0.0)
-                    _eval_pool = _cand_fa[_cand_fa["WarRoom_Score"].fillna(0.0).astype(float) >= (_d_score - 0.5)] if "WarRoom_Score" in _cand_fa.columns else _cand_fa
-                    for _, a_r in _eval_pool.iterrows():
+                    _best_by_drop = {}
+                    for _, a_r in _cand_fa.iterrows():
                         _sims_evaluated += 1
                         _a_is_g = _is_goalie_row(a_r)
                         _sim_df = roster_df[roster_df["Player"].astype(str) != str(d_r["Player"])].copy()
@@ -1534,25 +1576,35 @@ def render_war_room(cfg):
                         _add_row["Slot"] = "Bench"
                         _add_row["Core_Hold"] = False
                         _sim_df = pd.concat([_sim_df, _add_row], ignore_index=True)
-                        _sim_df, _ = audit_roster_bottlenecks_and_bench(_sim_df, games_by_date, rem_dates_this_wk, dates_next_wk, slot_caps, today_str, w_this, w_next)
+                        _sim_df, _ = audit_roster_bottlenecks_and_bench(_sim_df, games_by_date, rem_dates_this_wk, dates_next_w, slot_caps, today_str, w_this, w_next)
                         _pre_sim_act = _sim_df[_sim_df["Slot"] != "IR"]
                         _sim_ev = round(float(_pre_sim_act["WarRoom_Score"].sum()) - _pre_base_ev, 2)
-                        if _sim_ev > 0.3:
-                            _used_fa.add(a_r["Player"])
-                            _sim_g_cnt = _sim_g_cnt - (1 if _d_is_g else 0) + (1 if _a_is_g else 0)
-                            pairs.append(f"#{i+1} Drop **{d_r['Player']}** ({d_r['WarRoom_Score']} EV) -> Add **{a_r['Player']}** ({a_r['NHL']}, {a_r['WarRoom_Score']} EV, ***+{_sim_ev:.2f} Sim EV***)")
-                            break
+                        _a_next = float(a_r.get("Starts_NextWk", 0) or 0)
+                        _d_next = float(d_r.get("Starts_NextWk", 0) or 0)
+                        _is_smart_preload = (_sim_ev > 0.0) or (_sim_ev >= -0.5 and _a_next > _d_next)
+                        if _is_smart_preload and str(a_r["Player"]) not in _used_fa:
+                            _cur_best = _best_by_drop.get(i)
+                            if _cur_best is None or _sim_ev > _cur_best[0]:
+                                _best_by_drop[i] = (_sim_ev, a_r, _a_is_g)
+                    if i in _best_by_drop:
+                        _sim_ev, a_r, _a_is_g = _best_by_drop[i]
+                        _used_fa.add(a_r["Player"])
+                        _sim_g_cnt = _sim_g_cnt - (1 if _d_is_g else 0) + (1 if _a_is_g else 0)
+                        pairs.append(f"#{i+1} Drop **{d_r['Player']}** ({d_r['WarRoom_Score']} EV) -> Add **{a_r['Player']}** ({a_r['NHL']}, {a_r['WarRoom_Score']} EV, **{_sim_ev:+.2f} Sim EV**)")
                 if pairs:
                     st.success(f"🚀 **Sunday Pre-Load Queue ({rem_adds} Expiring Adds Before {puck_drop_str}):** " + " | ".join(pairs))
                 st.caption(f"🔍 Pool Audit: {len(actionable_fa)} actionable free agents pulled across C/LW/RW/D/G | {_sims_evaluated} full-roster bottleneck simulations evaluated.")
             elif rem_adds <= min_reserve and not is_urgent:
                 st.info(f"🛡️ **Weekly Add Pacing Hold ({rem_adds}/{max_adds} Adds Kept in Reserve for Weekend Variance):** Holding remaining add(s) until Thu–Sun unless an emergency injury or `+6.0 EV` breakout emerges. *(Best monitored target: **{top_add['Player']}** at +{net_gain} EV)*")
             else:
-                _base_df = roster_df.copy()
-                _base_act = _base_df[_base_df["Slot"] != "IR"]
+                _base_df = _pre_audit_roster_df.copy() if '_pre_audit_roster_df' in locals() else roster_df.copy()
+                _base_audited, _ = audit_roster_bottlenecks_and_bench(_base_df, games_by_date, rem_dates_this_wk, dates_next_wk, slot_caps, today_str, w_this, w_next)
+                _base_act = _base_audited[_base_audited["Slot"] != "IR"]
                 _base_ev_sum = float(_base_act["WarRoom_Score"].sum())
                 _best_valid = None
                 _best_fallback = None
+                _best_skater_fb = None
+                _best_goalie_fb = None
                 _cand_pairs = []
                 for _, _d_row in drop_pool.iterrows():
                     _d_is_g = _is_goalie_row(_d_row)
@@ -1563,23 +1615,40 @@ def render_war_room(cfg):
                     _fa_sub = _fa_sub[[_is_valid_waiver_swap(_d_row, r) for _, r in _fa_sub.iterrows()]]
                     for _, _a_row in _fa_sub.iterrows():
                         _raw_g = round(float(_a_row["WarRoom_Score"]) - _d_score, 1)
-                        _scarcity_mult = 1.25 if (max_adds <= 4 and rem_adds <= 2) else 1.0
-                        _eff_min_gain = round(float(min_gain_req) * _scarcity_mult, 2)
-                        if _raw_g >= _eff_min_gain or (_d_row['Player'] == top_drop['Player'] and _a_row['Player'] == top_add['Player']):
+                        _a_off = float(_a_row.get("NextWk_Off", 0) or 0)
+                        _d_off = float(_d_row.get("NextWk_Off", 0) or 0)
+                        if _raw_g >= -1.0 or _a_off > _d_off or (_d_row['Player'] == top_drop['Player'] and _a_row['Player'] == top_add['Player']):
                             _cand_pairs.append((_raw_g, _d_row, _a_row))
                 _cand_pairs.sort(key=lambda x: x[0], reverse=True)
+                _cand_pairs = _cand_pairs[:120]
+                if len(rem_dates_this_wk) <= 2 and rem_adds > 0:
+                    _add_cost = 0.0
+                elif rem_adds >= 5:
+                    _add_cost = 1.0
+                elif rem_adds >= 3:
+                    _add_cost = 2.0
+                else:
+                    _add_cost = 3.5
                 for _raw_g, _d_row, _a_row in _cand_pairs:
                     _sim_df = _base_df[_base_df["Player"] != _d_row["Player"]].copy()
                     _add_df = pd.DataFrame([_a_row]).copy()
                     _add_df["Slot"] = "Bench"
                     _add_df["Core_Hold"] = False
+                    if "Grp" in _add_df.columns and "Pos" in _add_df.columns:
+                        _add_df["Grp"] = _add_df["Pos"].apply(lambda x: "G" if str(x).strip() in ("G", "Goalie") else ("D" if "D" in str(x).upper() else "F"))
                     _sim_df = pd.concat([_sim_df, _add_df], ignore_index=True)
                     _sim_df, _ = audit_roster_bottlenecks_and_bench(_sim_df, games_by_date, rem_dates_this_wk, dates_next_wk, slot_caps, today_str, w_this, w_next)
                     _sim_act = _sim_df[_sim_df["Slot"] != "IR"]
                     _ev_d = round(float(_sim_act["WarRoom_Score"].sum()) - _base_ev_sum, 2)
                     if _best_fallback is None or _ev_d > _best_fallback[0]:
                         _best_fallback = (_ev_d, _raw_g, _d_row, _a_row)
-                    if _raw_g >= _eff_min_gain and _ev_d > 0:
+                    if _is_goalie_row(_a_row) or _is_goalie_row(_d_row):
+                        if _best_goalie_fb is None or _ev_d > _best_goalie_fb[0]:
+                            _best_goalie_fb = (_ev_d, _raw_g, _d_row, _a_row)
+                    else:
+                        if _best_skater_fb is None or _ev_d > _best_skater_fb[0]:
+                            _best_skater_fb = (_ev_d, _raw_g, _d_row, _a_row)
+                    if _ev_d > _add_cost:
                         if _best_valid is None or _ev_d > _best_valid[0]:
                             _best_valid = (_ev_d, _raw_g, _d_row, _a_row)
                 if _best_valid is not None:
@@ -1599,11 +1668,95 @@ def render_war_room(cfg):
                         _ao = int(_win_add.get("g_otl") if _win_add.get("g_otl") is not None else (_win_add.get("OTL") or 0))
                         _asv = float(_win_add.get("g_sv") if _win_add.get("g_sv") is not None else (_win_add.get("SV_Pct") or 0.0))
                         _a_g_tag = f" | {_aw}-{_al}-{_ao}, {_asv:.3f} SV%"
-                    st.success(f"⚡ **Recommended Add/Drop ({rem_adds} Adds Left | {min_reserve} Reserved):** Drop **{_win_drop['Player']}** ({drop_reason}{_d_g_tag} | {_win_drop['WarRoom_Score']} EV) → Add **{_win_add['Player']}** ({_win_add['Pos']}, {_win_add['NHL']}{_a_g_tag} | {_win_add['WarRoom_Score']} EV, **+{_sim_ev_delta:.2f} Sim EV**)")
+                    # --- ENGINE_V2_LIVE_VERDICT (Engine v2 Controls Final Banner) ---
+                    try:
+                        from engine_v2 import (
+                            evaluate_move_win_prob_delta,
+                            dynamic_add_cost_and_verdict,
+                            empirical_bayes_rate,
+                            project_player_adjusted_ev,
+                        )
+                        _v2_base = dict(
+                            my_live_score=float(my_score),
+                            opp_live_score=float(opp_score),
+                            my_rem_ev=max(0.0, float(proj_my) - float(my_score)),
+                            opp_rem_ev=max(0.0, float(proj_opp) - float(opp_score)),
+                            my_rem_starts=float(my_starts_today + my_fut_starts),
+                            opp_rem_starts=float(opp_starts_today + opp_fut_starts),
+                        )
+                        # Stage 2: Joint bipartite starts delta (roster - drop + add)
+                        _v2_starts_delta, _v2_base_lost, _v2_cand_lost = v2_evaluate_move_starts_delta(
+                            roster_df=roster_df if "roster_df" in locals() else None,
+                            drop_name=_win_drop.get("Player", ""),
+                            add_row=_win_add,
+                            games_by_date=games_by_date,
+                            dates=rem_dates_this_wk if "rem_dates_this_wk" in locals() else [],
+                            slot_caps=slot_caps,
+                            today_str=today_str,
+                        )
+                        _v2_move = evaluate_move_win_prob_delta(_v2_base, my_ev_delta=float(_sim_ev_delta), my_starts_delta=float(_v2_starts_delta))
+                        _v2_eff_reserve = v2_effective_reserve(_v2_move["base_win_pct"], weekday_idx, rem_adds)
+                        _v2_is_dead_drop = any(k in str(drop_reason).upper() for k in ("IR", "OUT", "SUSP", "DEAD"))
+                        _v2_verdict = dynamic_add_cost_and_verdict(
+                            base_win_pct=_v2_move["base_win_pct"],
+                            after_win_pct=_v2_move["after_win_pct"],
+                            adds_remaining=int(rem_adds),
+                            reserved_adds=int(_v2_eff_reserve),
+                            days_left_in_matchup=max(1, 7 - int(weekday_idx)),
+                            is_dead_weight_drop=_v2_is_dead_drop,
+                        )
+                        v2_log_verdict_audit({
+                            "verdict": _v2_verdict.get("verdict"),
+                            "reason": _v2_verdict.get("reason"),
+                            "drop": _win_drop.get("Player"),
+                            "add": _win_add.get("Player"),
+                            "sim_ev_delta": float(_sim_ev_delta),
+                            "starts_delta": float(_v2_starts_delta),
+                            "base_win_pct": _v2_move["base_win_pct"],
+                            "after_win_pct": _v2_move["after_win_pct"],
+                            "hurdle_pct": _v2_verdict.get("required_hurdle_pct"),
+                            "eff_reserve": int(_v2_eff_reserve),
+                            "weekday_idx": int(weekday_idx),
+                        })
+                        if _v2_verdict.get("verdict") == "EXECUTE_ADD":
+                            st.success(
+                                f"⚡ **Engine v2 Approved Add/Drop ({rem_adds} Adds Left | {_v2_eff_reserve} EffRes):** "
+                                f"Drop **{_win_drop['Player']}** ({drop_reason}{_d_g_tag} | {_win_drop['WarRoom_Score']} EV) → "
+                                f"Add **{_win_add['Player']}** ({_win_add['Pos']}, {_win_add['NHL']}{_a_g_tag} | "
+                                f"{_win_add['WarRoom_Score']} EV, **+{_sim_ev_delta:.2f} Sim EV** ({_v2_starts_delta:+.1f} ΔStarts) | "
+                                f"Win%: {_v2_move['base_win_pct']}% → {_v2_move['after_win_pct']}% "
+                                f"[**{_v2_move['delta_win_pct']:+.2f}%** vs +{_v2_verdict['required_hurdle_pct']}% hurdle])"
+                            )
+                        else:
+                            st.info(
+                                f"🧠 **Engine v2 Hold ({rem_adds} Adds Left | {_v2_eff_reserve} EffRes):** "
+                                f"Suppressed **{_win_drop['Player']} → {_win_add['Player']}** (+{_sim_ev_delta:.2f} Sim EV, {_v2_starts_delta:+.1f} ΔStarts) — "
+                                f"**{_v2_verdict.get('reason')}** "
+                                f"(Win%: {_v2_move['base_win_pct']}% → {_v2_move['after_win_pct']}% | "
+                                f"**{_v2_move['delta_win_pct']:+.2f}%** vs **+{_v2_verdict['required_hurdle_pct']}%** hurdle | "
+                                f"{_v2_verdict['usable_adds']} usable adds)."
+                            )
+                    except Exception as _v2_exc:
+                        st.success(f"⚡ **Recommended Add/Drop ({rem_adds} Adds Left | {min_reserve} Reserved):** Drop **{_win_drop['Player']}** ({drop_reason}{_d_g_tag} | {_win_drop['WarRoom_Score']} EV) → Add **{_win_add['Player']}** ({_win_add['Pos']}, {_win_add['NHL']}{_a_g_tag} | {_win_add['WarRoom_Score']} EV, **+{_sim_ev_delta:.2f} Sim EV**)")
+                        st.caption(f"Engine v2 live fallback: {_v2_exc}")
                 else:
                     _sim_ev_delta, _best_raw, _fb_drop, _fb_add = _best_fallback if _best_fallback is not None else (net_gain, net_gain, top_drop, top_add)
                     if _sim_ev_delta <= 0:
-                        st.info(f"⏳ **Roster Hold Recommended ({rem_adds} Adds Left | {min_reserve} Reserved):** No same-position free-agent upgrade clears your quality and positive Sim EV thresholds right now. Hold your bullets for a stronger schedule window.")
+                        st.info(f"⏳ **Roster Hold Recommended ({rem_adds} Adds Left | {min_reserve} Reserved):** No same-position free-agent upgrade cleared quality & positive Sim EV thresholds. Closest look: **{_fb_add['Player']}** for **{_fb_drop['Player']}** (**{_sim_ev_delta:+.2f} Sim EV** | raw {_best_raw:+.1f} EV vs `+{min_gain_req}` gate).")
+                        _sk_txt = f"**{_best_skater_fb[3]['Player']}** for **{_best_skater_fb[2]['Player']}** ({_best_skater_fb[0]:+.2f} Sim EV, raw {_best_skater_fb[1]:+.1f})" if _best_skater_fb else "None"
+                        _go_txt = f"**{_best_goalie_fb[3]['Player']}** for **{_best_goalie_fb[2]['Player']}** ({_best_goalie_fb[0]:+.2f} Sim EV, raw {_best_goalie_fb[1]:+.1f})" if _best_goalie_fb else "None"
+                        st.caption(f"🔎 Rejection Audit | Add Cost: `+{_add_cost:.1f}` EV | Skater: {_sk_txt} | Goalie: {_go_txt} | pool={len(drop_pool)}×{len(actionable_fa)}")
+                        if _best_skater_fb:
+                            _ev_s, _rg_s, _sd_row, _sa_row = _best_skater_fb
+                            _s_sim = _base_df[_base_df["Player"] != _sd_row["Player"]].copy()
+                            _sa_df = pd.DataFrame([_sa_row]).copy()
+                            _sa_df["Slot"] = "Bench"
+                            _sa_df["Core_Hold"] = False
+                            _s_sim = pd.concat([_s_sim, _sa_df], ignore_index=True)
+                            _s_sim, _ = audit_roster_bottlenecks_and_bench(_s_sim, games_by_date, rem_dates_this_wk, dates_next_wk, slot_caps, today_str, w_this, w_next)
+                            _b_grp = _base_df[_base_df["Slot"] != "IR"].groupby("Grp")["WarRoom_Score"].sum()
+                            _s_grp = _s_sim[_s_sim["Slot"] != "IR"].groupby("Grp")["WarRoom_Score"].sum()
+                            _g_diff = {k: round(float(_s_grp.get(k, 0.0) - _b_grp.get(k, 0.0)), 2) for k in sorted(set(_b_grp.index) | set(_s_grp.index))}
                     else:
                         st.info(f"⏳ **Patience Recommended ({'7 Next-Wk Adds Ready' if 'WEEK-AHEAD' in str(locals()) else f'{rem_adds} Adds Left'}):** No positive-EV upgrade available; strongest look (**{_fb_add['Player']}** for **{_fb_drop['Player']}**) yields **{_sim_ev_delta:+.2f} Sim EV** (raw {_best_raw:+.1f} EV vs today's `+{min_gain_req}` EV pacing threshold). Save your bullet for a stronger schedule window.")
 
@@ -1968,11 +2121,210 @@ def render_war_room(cfg):
             _next_lock_str = sorted(_lock_times)[0] if _lock_times else "7:00 PM EST"
         wr_render_offnight_and_prelock_bar(st, next_lock_str=_next_lock_str, unconfirmed_count=_unconf_cnt, offnight_picks=_offnight_picks)
         _render_optimal_lineup_tab(roster_df, games_by_date, slot_caps, today_str)
+        # --- Engine v2 Read-Only Bipartite Schedule Audit (Shadow Mode) ---
+        try:
+            from engine_v2 import audit_schedule_exact
+            _v2_dates = [d for d in sorted(games_by_date.keys()) if d >= today_str]
+            _v2_benched = audit_schedule_exact(
+                roster_df=roster_df,
+                games_by_date=games_by_date,
+                dates=_v2_dates,
+                slot_caps=slot_caps,
+                today_str=today_str,
+            )
+            _v2_lost_rows = [
+                (str(roster_df.loc[idx, "Player"]), int(cnt))
+                for idx, cnt in _v2_benched.items()
+                if cnt > 0 and idx in roster_df.index and "Player" in roster_df.columns
+            ]
+            _v2_lost_rows.sort(key=lambda x: (-x[1], x[0]))
+            _v2_txt = ", ".join(f"{name} ({cnt})" for name, cnt in _v2_lost_rows[:6]) if _v2_lost_rows else "None (0 bench bottlenecks)"
+            st.caption(f"🧠 Engine v2 Bipartite Audit (Read-Only): Bench-lost starts remaining → {_v2_txt}")
+            try:
+                import pandas as _pd_v2
+                from engine_v2 import solve_daily_lineup_exact
+                _v2_caps = slot_caps if isinstance(slot_caps, dict) else {"F": 9, "D": 4, "UTIL": 1, "G": 2}
+                _v2_day_df = roster_df.copy() if roster_df is not None else _pd_v2.DataFrame()
+                if not _v2_day_df.empty:
+                    _ev_map = {}
+                    if "_today_solved" in locals() and _today_solved is not None and not _today_solved.empty and "Player" in _today_solved.columns and "Day_EV" in _today_solved.columns:
+                        _ev_map = {str(r["Player"]).strip(): float(r["Day_EV"] or 0.0) for r in _today_solved.to_dict("records")}
+                    if "Player" in _v2_day_df.columns:
+                        _fallback_col = "WarRoom_Score" if "WarRoom_Score" in _v2_day_df.columns else ("Blended_FPTS" if "Blended_FPTS" in _v2_day_df.columns else None)
+                        _v2_day_df["Day_EV"] = [
+                            _ev_map.get(str(row.get("Player", "")).strip(), float(row.get(_fallback_col, 0.0) or 0.0) if _fallback_col else 0.0)
+                            for _, row in _v2_day_df.iterrows()
+                        ]
+                    elif "Day_EV" not in _v2_day_df.columns:
+                        _v2_day_df["Day_EV"] = 0.0
+                if "_ev_map" in locals() and _ev_map and "Player" in _v2_day_df.columns:
+                    _v2_day_df["Day_EV"] = [
+                        float(_ev_map[k]) if (k := str(row.get("Player", "")).strip()) in _ev_map else -1e6
+                        for _, row in _v2_day_df.iterrows()
+                    ]
+                # ENGINE_V2_PLAY_GATE
+                if "_today_solved" in locals() and _today_solved is not None and not _today_solved.empty and "Player" in _today_solved.columns:
+                    _playing_names = {
+                        str(r["Player"]).strip()
+                        for r in _today_solved.to_dict("records")
+                        if "YES" in str(r.get("Plays", "")).upper() or float(r.get("Day_EV", 0.0) or 0.0) > 0.0
+                    }
+                    if _playing_names and "Player" in _v2_day_df.columns:
+                        _v2_day_df["Day_EV"] = [
+                            float(_ev_map.get(k, 0.0)) if (k := str(row.get("Player", "")).strip()) in _playing_names else -1e6
+                            for _, row in _v2_day_df.iterrows()
+                        ]
+                _v2_assigned, _v2_benched, _v2_total = solve_daily_lineup_exact(_v2_day_df, _v2_caps)
+                _v2_total = round(sum(max(0.0, float(_v2_day_df.loc[i, "Day_EV"])) for i in _v2_assigned if i in _v2_day_df.index), 2)
+                _v2_total = round(sum(max(0.0, float(_v2_day_df.loc[i, "Day_EV"])) for i in _v2_assigned if i in _v2_day_df.index), 2)
+                if _v2_assigned:
+                    _v2_rows = []
+                    for _idx, _slot_lbl in _v2_assigned.items():
+                        _r = _v2_day_df.loc[_idx]
+                        _raw_ev = float(_r.get("Day_EV", 0.0) or 0.0)
+                        _is_active = _raw_ev > 0.0
+                        _v2_rows.append({
+                            "Player": str(_r.get("Player", _idx)),
+                            "Pos": str(_r.get("Pos", "")),
+                            "ESPN_Slot": str(_r.get("Slot", "")),
+                            "Exact_Slot": _slot_lbl if _is_active else "BN",
+                            "Day_EV": round(_raw_ev, 2) if _is_active else 0.0,
+                        })
+                    for _idx in _v2_benched:
+                        if _idx in _v2_day_df.index:
+                            _r = _v2_day_df.loc[_idx]
+                            _raw_ev = float(_r.get("Day_EV", 0.0) or 0.0)
+                            _v2_rows.append({
+                                "Player": str(_r.get("Player", _idx)),
+                                "Pos": str(_r.get("Pos", "")),
+                                "ESPN_Slot": str(_r.get("Slot", "")),
+                                "Exact_Slot": "BN",
+                                "Day_EV": round(_raw_ev, 2) if _raw_ev > 0.0 else 0.0,
+                            })
+                    with st.expander(f"🧠 Engine v2 Exact Bipartite Lineup (Today — {_v2_total:.2f} EV)", expanded=False):
+                        st.dataframe(_pd_v2.DataFrame(_v2_rows), use_container_width=True, hide_index=True)
+            except Exception as _v2_opt_exc:
+                st.caption(f"Engine v2 exact lineup note: {_v2_opt_exc}")
+        except Exception as _v2_exc:
+            st.caption(f"Engine v2 bipartite audit unavailable: {_v2_exc}")
 
 
     with t5:
         from draft_engine import render_draft_war_room
         render_draft_war_room(cfg)
+
+def v2_effective_reserve(win_pct, weekday_idx, rem_adds):
+    """Stage 3: Replace static min_reserve floor with matchup-elastic add reserve."""
+    rem = int(rem_adds or 0)
+    if rem <= 0:
+        return 0
+    if int(weekday_idx) == 6:
+        # Sunday pre-load: don't hoard expiring adds that can't roll over
+        return 0
+    if float(win_pct) >= 92.0:
+        # Blowout cushion: hoarding adds has near-zero marginal value
+        return 0
+    if float(win_pct) <= 35.0:
+        # Desperate catch-up: spend remaining adds for variance/volume
+        return 0
+    # Contested matchup (35% - 92%): keep 1 reserve if >= 3 adds left, else 0
+    return 1 if rem >= 3 else 0
+
+def v2_log_verdict_audit(payload):
+    """Stage 4: Deduplicated append-only JSONL telemetry log for Engine v2 calibration."""
+    try:
+        import json
+        from datetime import datetime, timezone
+        from pathlib import Path as _P
+        import streamlit as _st
+        dedupe_key = (
+            payload.get("weekday_idx"),
+            payload.get("drop"),
+            payload.get("add"),
+            payload.get("verdict"),
+            round(float(payload.get("base_win_pct", 0.0) or 0.0), 1),
+            round(float(payload.get("starts_delta", 0.0) or 0.0), 1),
+        )
+        seen = _st.session_state.setdefault("_v2_audit_seen", [])
+        if dedupe_key in seen:
+            return
+        seen.append(dedupe_key)
+        if len(seen) > 200:
+            del seen[:-200]
+        log_path = _P(__file__).resolve().parent / "v2_verdict_audit.jsonl"
+        rec = {"ts_utc": datetime.now(timezone.utc).isoformat(), **payload}
+        with log_path.open("a", encoding="utf-8") as fh:
+            fh.write(json.dumps(rec, default=str) + "\n")
+    except Exception:
+        pass
+
+def v2_evaluate_move_starts_delta(roster_df, drop_name, add_row, games_by_date, dates, slot_caps, today_str):
+    """Stage 2: Exact bipartite starts delta for (roster - drop + add) across remaining dates."""
+    try:
+        import pandas as _pd
+        from engine_v2 import audit_schedule_exact
+    except Exception:
+        return 0.0, 0, 0
+    if roster_df is None or not hasattr(roster_df, "empty") or roster_df.empty or not dates:
+        return 0.0, 0, 0
+    _caps = slot_caps if isinstance(slot_caps, dict) else {"F": 9, "D": 4, "UTIL": 1, "G": 2}
+    try:
+        base_benched = audit_schedule_exact(roster_df=roster_df, games_by_date=games_by_date, dates=dates, slot_caps=_caps, today_str=today_str)
+        base_lost = sum(int(v) for v in base_benched.values()) if isinstance(base_benched, dict) else 0
+        cand_df = roster_df.copy()
+        if "Player" in cand_df.columns and drop_name:
+            cand_df = cand_df[cand_df["Player"].astype(str).str.strip() != str(drop_name).strip()].copy()
+        if add_row is not None:
+            _row_dict = add_row.to_dict() if hasattr(add_row, "to_dict") else dict(add_row)
+            cand_df = _pd.concat([cand_df, _pd.DataFrame([_row_dict])], ignore_index=True)
+        cand_benched = audit_schedule_exact(roster_df=cand_df, games_by_date=games_by_date, dates=dates, slot_caps=_caps, today_str=today_str)
+        cand_lost = sum(int(v) for v in cand_benched.values()) if isinstance(cand_benched, dict) else 0
+        # Fewer bench-lost starts => positive starts delta
+        return float(base_lost - cand_lost), int(base_lost), int(cand_lost)
+    except Exception:
+        return 0.0, 0, 0
+
+def v2_compute_adjusted_ev_map(roster_df, fa_df=None, pos_priors=None):
+    """Stage 1: Empirical Bayes + context-adjusted EV map keyed by normalized player name."""
+    out = {}
+    try:
+        from engine_v2 import empirical_bayes_rate, project_player_adjusted_ev
+    except Exception:
+        return out
+
+    priors = pos_priors or {"F": 3.8, "D": 3.1, "G": 5.2}
+    frames = [df for df in (roster_df, fa_df) if df is not None and hasattr(df, "empty") and not df.empty and "Player" in df.columns]
+    for df in frames:
+        for _, row in df.iterrows():
+            name = str(row.get("Player", "") or "").strip()
+            if not name or name in out:
+                continue
+            pos_raw = str(row.get("Pos", row.get("Grp", "F")) or "F").upper()
+            grp = "G" if "G" in pos_raw and pos_raw.strip() in {"G", "GOALIE"} else ("D" if "D" in pos_raw and "F" not in pos_raw else "F")
+            gp = float(row.get("GP", row.get("Games", 20)) or 20)
+            season_ev = float(row.get("Avg_FPTS", row.get("Blended_FPTS", row.get("WarRoom_Score", 0.0))) or 0.0)
+            l15_ev = row.get("L15_FPTS", row.get("Form_FPTS", None))
+            l7_ev = row.get("L7_FPTS", None)
+            l15_val = float(l15_ev) if l15_ev is not None and str(l15_ev) != "nan" else None
+            l7_val = float(l7_ev) if l7_ev is not None and str(l7_ev) != "nan" else None
+            prior_rate = float(priors.get(grp, 3.6))
+            eb_rate = empirical_bayes_rate(season_ev, gp, prior_rate=prior_rate, prior_weight=10.0)
+            is_b2b = bool(row.get("Is_B2B", False) or ("B2B" in str(row.get("Alert", "")).upper()))
+            home_ice = bool(row.get("Is_Home", False))
+            opp_mult = float(row.get("Opp_Def_Mult", 1.0) or 1.0)
+            proj = project_player_adjusted_ev(
+                season_fpts_pg=eb_rate,
+                games_played=max(1.0, gp),
+                l15_fpts_pg=l15_val,
+                l7_fpts_pg=l7_val,
+                pos_group=grp,
+                prior_rate=prior_rate,
+                opp_def_mult=opp_mult,
+                is_b2b=is_b2b,
+                home_ice=home_ice,
+            )
+            out[name] = float(proj.get("adjusted_ev", eb_rate) if isinstance(proj, dict) else eb_rate)
+    return out
 
 def build_two_step_streaming_chains(fa_df, my_roster_df, rem_adds):
     """Pairs a Mon-Thu streamer with a Fri-Sun streamer on complementary off-nights."""

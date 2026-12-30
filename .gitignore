@@ -11,3 +11,5 @@ __pycache__/
 *.bak*
 
 *.bak*
+
+v2_verdict_audit.jsonl
