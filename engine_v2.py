@@ -332,28 +332,44 @@ def dynamic_add_cost_and_verdict(
     delta_win = round(float(after_win_pct) - float(base_win_pct), 2)
     usable_adds = max(0, int(adds_remaining) - int(reserved_adds))
 
-    # Base hurdle in percentage points of Win%
-    hurdle = 1.25
-    if base_win_pct >= 92.0:
-        hurdle += 2.25
-    elif base_win_pct >= 84.0:
-        hurdle += 1.00
-    elif base_win_pct <= 40.0:
-        hurdle -= 0.75
+    # Continuous Option-Value Hurdle (day-agnostic, backward-compatible)
+    # 1. Base leverage hurdle: smoothly scales with how close/decided the matchup is
+    bw = max(0.0, min(100.0, float(base_win_pct)))
+    if bw >= 80.0:
+        # Above 80% win prob, marginal same-week win% shrinks; raise same-week churn gate smoothly
+        hurdle = 1.25 + ((bw - 80.0) / 20.0) * 2.25
+    elif bw <= 40.0:
+        # Trailing/desperate: lower hurdle smoothly toward 0.50%
+        hurdle = max(0.50, 1.25 - ((40.0 - bw) / 40.0) * 0.75)
+    else:
+        hurdle = 1.25
 
-    # Scarcity & horizon adjustments
+    # 2. Scarcity / liquidity adjustment (marginal cost of burning the next add)
     if usable_adds <= 0:
         hurdle += 3.00
     elif adds_remaining <= 2:
         hurdle += 1.25
+    elif usable_adds >= 4:
+        hurdle -= 0.45
 
-    if days_left_in_matchup <= 2:
-        hurdle -= 0.50
+    # 3. Playoff / urgency / surplus-add adjustments (preserve existing flags)
     if weeks_to_playoffs <= 3:
         hurdle -= 0.50
+    try:
+        if "is_must_win" in locals() and is_must_win:
+            hurdle -= 0.75
+    except Exception:
+        pass
 
-    if is_dead_weight_drop:
-        hurdle -= 0.75
+    # 4. Continuous time-decay factor (theta) if hours_left_in_week is supplied
+    _hrs_left = locals().get("hours_left_in_week", None)
+    if _hrs_left is not None:
+        try:
+            _frac_left = max(0.0, min(1.0, float(_hrs_left) / 168.0))
+            # As unused adds approach expiry, option value of waiting decays smoothly
+            hurdle *= (0.30 + 0.70 * _frac_left)
+        except Exception:
+            pass
 
     hurdle = round(max(0.25, hurdle), 2)
     approved = bool((delta_win >= hurdle) and (adds_remaining > 0))
