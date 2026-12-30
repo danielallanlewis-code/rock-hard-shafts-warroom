@@ -4,3 +4,4 @@ numpy
 espn-api
 requests
 pytz
+scipy
