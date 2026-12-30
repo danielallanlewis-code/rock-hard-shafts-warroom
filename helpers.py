@@ -1,3 +1,22 @@
+
+def _v2_canonical_usable_adds(adds_left, eff_res, fallback_usable=None):
+    try:
+        rem = max(0, int(adds_left))
+    except Exception:
+        rem = 0
+    try:
+        res = max(0, int(eff_res))
+    except Exception:
+        res = 0
+    computed = max(0, rem - res)
+    if fallback_usable is None:
+        return computed
+    try:
+        fb = max(0, int(fallback_usable))
+    except Exception:
+        return computed
+    return min(rem, computed) if rem > 0 else 0
+
 import re
 import json
 from datetime import datetime, timedelta
@@ -1263,7 +1282,7 @@ def render_war_room(cfg):
             reserved_adds=2,
             days_left_in_matchup=max(1, 7 - int(weekday_idx)),
         )
-        with st.expander("🧠 Engine v2 Shadow (Monte Carlo Win% — Read-Only)", expanded=False):
+        with st.expander("🧠 Engine v2 Telemetry (Monte Carlo Win% — Live)", expanded=False):
             _sc1, _sc2, _sc3, _sc4 = st.columns(4)
             _sc1.metric("Win Prob (10k sims)", f"{_v2_shadow['win_prob_pct']}%")
             _sc2.metric("Sim Proj Margin", f"{_v2_shadow['proj_margin']:+.1f}")
