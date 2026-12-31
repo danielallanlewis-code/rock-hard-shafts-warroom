@@ -1287,6 +1287,7 @@ def render_war_room(cfg):
             my_live_score=my_score,
             opp_live_score=opp_score,
             my_proj_final=proj_my,
+            hours_left_in_week=_v2_hours_left_in_week(),
             opp_proj_final=proj_opp,
             my_rem_starts=(my_starts_today + my_fut_starts),
             opp_rem_starts=(opp_starts_today + opp_fut_starts),

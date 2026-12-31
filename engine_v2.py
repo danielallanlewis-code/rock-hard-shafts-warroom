@@ -324,6 +324,7 @@ def dynamic_add_cost_and_verdict(
     days_left_in_matchup: int = 5,
     weeks_to_playoffs: int = 10,
     is_dead_weight_drop: bool = False,
+    hours_left_in_week: float | None = None,
 ) -> Dict[str, object]:
     """
     Price an add dynamically in Win% units using Monte Carlo win probability,
@@ -404,6 +405,7 @@ def build_engine_v2_shadow_summary(
     reserved_adds: int = 2,
     days_left_in_matchup: int = 5,
     weeks_to_playoffs: int = 10,
+    hours_left_in_week: float | None = None,
 ) -> Dict[str, object]:
     """Read-only telemetry card comparing point projections vs. Monte Carlo win odds."""
     my_rem_ev = max(0.0, float(my_proj_final) - float(my_live_score))
@@ -424,6 +426,7 @@ def build_engine_v2_shadow_summary(
         reserved_adds=reserved_adds,
         days_left_in_matchup=days_left_in_matchup,
         weeks_to_playoffs=weeks_to_playoffs,
+        hours_left_in_week=hours_left_in_week,
     )
     return {
         "win_prob_pct": sim["win_prob_pct"],
