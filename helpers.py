@@ -1,4 +1,16 @@
 
+
+def _v2_hours_left_in_week() -> float:
+    from datetime import datetime, timedelta
+    now = datetime.now()
+    # Sunday 23:59:59 end of scoring week (Monday=0 .. Sunday=6)
+    days_until_sunday = (6 - now.weekday()) % 7
+    week_end = (now + timedelta(days=days_until_sunday)).replace(
+        hour=23, minute=59, second=59, microsecond=0
+    )
+    rem_hours = (week_end - now).total_seconds() / 3600.0
+    return round(max(0.0, min(168.0, rem_hours)), 2)
+
 def _v2_canonical_usable_adds(adds_left, eff_res, fallback_usable=None):
     try:
         rem = max(0, int(adds_left))
@@ -1723,6 +1735,7 @@ def render_war_room(cfg):
                             base_win_pct=_v2_move["base_win_pct"],
                             after_win_pct=_v2_move["after_win_pct"],
                             adds_remaining=int(rem_adds),
+                            hours_left_in_week=_v2_hours_left_in_week(),
                             reserved_adds=int(_v2_eff_reserve),
                             days_left_in_matchup=max(1, 7 - int(weekday_idx)),
                             is_dead_weight_drop=_v2_is_dead_drop,
