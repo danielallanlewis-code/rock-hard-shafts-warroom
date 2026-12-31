@@ -1221,6 +1221,30 @@ def render_war_room(cfg):
         slot_caps = _sync_league_slot_caps(my_team.roster, raw_slot_caps)
         free_agents = fetch_wide_free_agents(league)
 
+        # Fetch tomorrow's scoringPeriodId + 1 roster to detect post-lock drops before ESPN's 3 AM rollover
+        _pending_dropped_names = set()
+        try:
+            import requests as _req_sp
+            _sp_url = f"https://lm-api-reads.fantasy.espn.com/apis/v3/games/fhl/seasons/{cfg['year']}/segments/0/leagues/{cfg['league_id']}"
+            _sp_cookies = {"espn_s2": cfg["espn_s2"], "SWID": cfg["swid"]}
+            _cur_resp = _req_sp.get(_sp_url, params={"view": "mRoster"}, cookies=_sp_cookies, timeout=6).json()
+            _cur_sp = _cur_resp.get("scoringPeriodId")
+            if isinstance(_cur_sp, int):
+                _nxt_resp = _req_sp.get(_sp_url, params={"view": "mRoster", "scoringPeriodId": _cur_sp + 1}, cookies=_sp_cookies, timeout=6).json()
+                _nxt_names = set()
+                for _tm in _nxt_resp.get("teams", []):
+                    if _tm.get("id") == cfg["team_id"]:
+                        for _e in _tm.get("roster", {}).get("entries", []):
+                            _pl = _e.get("playerPoolEntry", {}).get("player", {})
+                            if _pl.get("fullName"):
+                                _nxt_names.add(_pl["fullName"].strip().lower())
+                if _nxt_names:
+                    for _p in my_team.roster:
+                        if _p.name.strip().lower() not in _nxt_names:
+                            _pending_dropped_names.add(_p.name)
+        except Exception:
+            pass
+
         news_targets = []
         for p in my_team.roster:
             slot = getattr(p, "lineupSlot", "FA")
@@ -1644,6 +1668,9 @@ def render_war_room(cfg):
                 _best_skater_fb = None
                 _best_goalie_fb = None
                 _cand_pairs = []
+                if _pending_dropped_names:
+                    drop_pool = drop_pool[~drop_pool["Player"].isin(_pending_dropped_names)].copy()
+                    st.caption(f"⏳ Post-lock pending drop detected on tomorrow's ESPN roster (excluded from recommendations): {', '.join(sorted(_pending_dropped_names))}")
                 for _, _d_row in drop_pool.iterrows():
                     _d_is_g = _is_goalie_row(_d_row)
                     _d_score = float(_d_row["WarRoom_Score"])
