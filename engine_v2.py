@@ -218,7 +218,7 @@ def simulate_matchup_win_prob(
 
     return {
         "win_prob": round(float(np.mean(margins > 0.0)), 4),
-        "win_prob_pct": round(float(np.mean(margins > 0.0) * 100.0), 1),
+        "win_prob_pct": round(max(0.1, min(99.9, float(np.mean(margins > 0.0) * 100.0))), 1),
         "proj_margin": round(float(np.mean(margins)), 1),
         "p10_margin": round(float(np.percentile(margins, 10)), 1),
         "p90_margin": round(float(np.percentile(margins, 90)), 1),
@@ -325,6 +325,7 @@ def dynamic_add_cost_and_verdict(
     weeks_to_playoffs: int = 10,
     is_dead_weight_drop: bool = False,
     hours_left_in_week: float | None = None,
+    carryover_ev: float = 0.0,
 ) -> Dict[str, object]:
     """
     Price an add dynamically in Win% units using Monte Carlo win probability,
@@ -373,12 +374,22 @@ def dynamic_add_cost_and_verdict(
             pass
 
     hurdle = round(max(0.25, hurdle), 2)
-    approved = bool((delta_win >= hurdle) and (adds_remaining > 0))
+    _c_ev = float(carryover_ev or 0.0)
+    _frac_left = 0.5 if hours_left_in_week is None else max(0.0, min(1.0, float(hours_left_in_week) / 168.0))
+    _ev_hurdle = 3.0 + (1.5 if usable_adds <= 1 else 0.0) + (1.5 * _frac_left)
+    _clinched_carryover = bool(
+        (float(base_win_pct) >= 96.0)
+        and (usable_adds > 0)
+        and (_c_ev >= _ev_hurdle)
+    )
+    approved = bool(((delta_win >= hurdle) or _clinched_carryover) and (adds_remaining > 0))
 
     if adds_remaining <= 0:
         reason = "NO_ADDS_LEFT"
     elif usable_adds <= 0 and delta_win < hurdle:
         reason = "RESERVED_BUFFER_PROTECTED"
+    elif _clinched_carryover and delta_win < hurdle:
+        reason = "CLINCHED_CARRYOVER_EDGE"
     elif approved:
         reason = "POSITIVE_WIN_PROB_EDGE"
     else:
