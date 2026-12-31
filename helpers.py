@@ -1303,7 +1303,7 @@ def render_war_room(cfg):
             _v2_adds_rem = rem_adds if "rem_adds" in locals() else _v2_shadow.get("usable_adds", 0)
             _v2_eff_res = _v2_shadow.get("eff_res", 0)
             _v2_usable_disp = _v2_canonical_usable_adds(_v2_adds_rem, _v2_eff_res, _v2_shadow.get("usable_adds"))
-            _sc4.metric("Add Hurdle", f"+{_v2_shadow['dynamic_hurdle_pct']}% Win%", f"{_v2_usable_disp} usable adds")
+            _sc4.metric("Baseline Add Hurdle", f"+{_v2_shadow['dynamic_hurdle_pct']}% Win%", f"{_v2_usable_disp} usable adds")
             try:
                 _v2_adj_map = v2_compute_adjusted_ev_map(roster_df if "roster_df" in locals() else None, fa_df if "fa_df" in locals() else None)
                 if _v2_adj_map:
