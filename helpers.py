@@ -1762,7 +1762,7 @@ def render_war_room(cfg):
                                 f"Add **{_win_add['Player']}** ({_win_add['Pos']}, {_win_add['NHL']}{_a_g_tag} | "
                                 f"{_win_add['WarRoom_Score']} EV, **+{_sim_ev_delta:.2f} Sim EV** ({_v2_starts_delta:+.1f} ΔStarts) | "
                                 f"Win%: {_v2_move['base_win_pct']}% → {_v2_move['after_win_pct']}% "
-                                (f"[CLINCHED_CARRYOVER_EDGE | **+{_sim_ev_delta:.2f} Sim EV** carryover])" if _v2_verdict.get("reason") == "CLINCHED_CARRYOVER_EDGE" else f"[**{_v2_move['delta_win_pct']:+.2f}%** vs +{_v2_verdict['required_hurdle_pct']}% hurdle])")
+                                + (f"[CLINCHED_CARRYOVER_EDGE | **+{_sim_ev_delta:.2f} Sim EV** carryover])" if _v2_verdict.get("reason") == "CLINCHED_CARRYOVER_EDGE" else f"[**{_v2_move['delta_win_pct']:+.2f}%** vs +{_v2_verdict['required_hurdle_pct']}% hurdle])")
                             )
                         else:
                             st.info(
