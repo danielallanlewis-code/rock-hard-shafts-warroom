@@ -1087,8 +1087,9 @@ def _render_what_if_sandbox(roster_df, actionable_fa, games_by_date, rem_dates_t
                     added_rows["Grp"] = added_rows["Pos"].apply(lambda x: "G" if str(x).strip() in ("G", "Goalie") else ("D" if "D" in str(x).upper() else "F"))
                 sim_df = pd.concat([sim_df, added_rows], ignore_index=True)
 
+            base_audited, _ = audit_roster_bottlenecks_and_bench(base_df.copy(), games_by_date, rem_dates_this_wk, dates_next_wk, slot_caps, today_str, w_this, w_next)
             sim_df, _ = audit_roster_bottlenecks_and_bench(sim_df, games_by_date, rem_dates_this_wk, dates_next_wk, slot_caps, today_str, w_this, w_next)
-            base_active = base_df[base_df["Slot"] != "IR"]
+            base_active = base_audited[base_audited["Slot"] != "IR"]
             sim_active = sim_df[sim_df["Slot"] != "IR"]
 
             ev_delta = round(float(sim_active["WarRoom_Score"].sum()) - float(base_active["WarRoom_Score"].sum()), 2)
