@@ -1740,6 +1740,7 @@ def render_war_room(cfg):
                             reserved_adds=int(_v2_eff_reserve),
                             days_left_in_matchup=max(1, 7 - int(weekday_idx)),
                             is_dead_weight_drop=_v2_is_dead_drop,
+                            carryover_ev=float(_sim_ev_delta),
                         )
                         v2_log_verdict_audit({
                             "verdict": _v2_verdict.get("verdict"),
