@@ -1480,6 +1480,29 @@ def render_war_room(cfg):
         min_reserve = 0 if proj_margin < 35.0 else 1
         min_gain_req = 0.5
 
+    # IR-fill (0-for-1) evaluation: surface best free-agent add when an IR slot is open
+    _ir_fill_cand = None
+    if rem_adds > 0 and open_ir > 0 and not actionable_fa.empty:
+        _ir_fa_pool = actionable_fa.copy()
+        if _cur_g_cnt >= _max_g_cap:
+            _ir_fa_pool = _ir_fa_pool[
+                ~_ir_fa_pool.apply(
+                    lambda r: any(
+                        c in r and str(r[c]).strip().upper() in ("G", "GOALIE")
+                        for c in ("Grp", "Pos", "Position")
+                    ),
+                    axis=1,
+                )
+            ]
+        if not _ir_fa_pool.empty and "WarRoom_Score" in _ir_fa_pool.columns:
+            _ir_fill_cand = _ir_fa_pool.sort_values(by="WarRoom_Score", ascending=False).iloc[0]
+            st.info(
+                f"🩺 **IR-Fill Opportunity ({open_ir} Open IR Slot | {rem_adds} Adds Left):** "
+                f"Consider 0-for-1 add **{_ir_fill_cand['Player']}** "
+                f"({_ir_fill_cand.get('Pos', '')}, {_ir_fill_cand.get('NHL', '')} | "
+                f"{float(_ir_fill_cand.get('WarRoom_Score', 0.0)):.2f} EV) if your IR'd player is out multi-game."
+            )
+
     if rem_adds > 0 and not drop_pool.empty and not actionable_fa.empty:
         def _is_goalie_row(r):
             for c in ("Grp", "Pos", "Position"):
