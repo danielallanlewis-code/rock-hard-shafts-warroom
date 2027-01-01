@@ -1482,7 +1482,12 @@ def render_war_room(cfg):
 
     # IR-fill (0-for-1) evaluation: surface best free-agent add when an IR slot is open
     _ir_fill_cand = None
-    if rem_adds > 0 and open_ir > 0 and not actionable_fa.empty:
+    # Also detect empty active/bench slots created when a player is already sitting in IR
+    _ir_cnt = int((roster_df["Slot"].astype(str).str.upper() == "IR").sum()) if "Slot" in roster_df.columns else 0
+    _max_active_bench = int(slot_caps.get("TOTAL_ACTIVE_BENCH", 0)) if isinstance(slot_caps, dict) else 0
+    _non_ir_cnt = len(roster_df) - _ir_cnt
+    _empty_bench_slots = max(0, _max_active_bench - _non_ir_cnt) if _max_active_bench > 0 else _ir_cnt
+    if rem_adds > 0 and (open_ir > 0 or _empty_bench_slots > 0) and not actionable_fa.empty:
         _ir_fa_pool = actionable_fa.copy()
         if _cur_g_cnt >= _max_g_cap:
             _ir_fa_pool = _ir_fa_pool[
@@ -1497,7 +1502,7 @@ def render_war_room(cfg):
         if not _ir_fa_pool.empty and "WarRoom_Score" in _ir_fa_pool.columns:
             _ir_fill_cand = _ir_fa_pool.sort_values(by="WarRoom_Score", ascending=False).iloc[0]
             st.info(
-                f"🩺 **IR-Fill Opportunity ({open_ir} Open IR Slot | {rem_adds} Adds Left):** "
+                f"🩺 **IR-Fill Opportunity ({_empty_bench_slots} Empty Bench / {open_ir} Open IR | {rem_adds} Adds Left):** "
                 f"Consider 0-for-1 add **{_ir_fill_cand['Player']}** "
                 f"({_ir_fill_cand.get('Pos', '')}, {_ir_fill_cand.get('NHL', '')} | "
                 f"{float(_ir_fill_cand.get('WarRoom_Score', 0.0)):.2f} EV) if your IR'd player is out multi-game."
