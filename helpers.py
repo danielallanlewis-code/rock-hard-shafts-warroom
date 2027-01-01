@@ -1489,7 +1489,16 @@ def render_war_room(cfg):
     _empty_bench_slots = max(0, _max_active_bench - _non_ir_cnt) if _max_active_bench > 0 else _ir_cnt
     if rem_adds > 0 and (open_ir > 0 or _empty_bench_slots > 0) and not actionable_fa.empty:
         _ir_fa_pool = actionable_fa.copy()
-        if _cur_g_cnt >= _max_g_cap:
+        _ir_g_cnt = int(
+            roster_df.apply(
+                lambda r: any(
+                    c in r and str(r[c]).strip().upper() in ("G", "GOALIE")
+                    for c in ("Grp", "Pos", "Position")
+                ),
+                axis=1,
+            ).sum()
+        )
+        if _ir_g_cnt >= 4:
             _ir_fa_pool = _ir_fa_pool[
                 ~_ir_fa_pool.apply(
                     lambda r: any(
