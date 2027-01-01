@@ -1498,7 +1498,13 @@ def render_war_room(cfg):
                 axis=1,
             ).sum()
         )
-        if _ir_g_cnt >= 4:
+        _ir_max_g_cap = 4
+        if isinstance(slot_caps, dict):
+            for _k in ("MAX_G", "G_CAP", "G_MAX"):
+                if slot_caps.get(_k):
+                    _ir_max_g_cap = int(slot_caps[_k])
+                    break
+        if _ir_g_cnt >= _ir_max_g_cap:
             _ir_fa_pool = _ir_fa_pool[
                 ~_ir_fa_pool.apply(
                     lambda r: any(
@@ -1514,7 +1520,7 @@ def render_war_room(cfg):
                 f"🩺 **IR-Fill Opportunity ({_empty_bench_slots} Empty Bench / {open_ir} Open IR | {rem_adds} Adds Left):** "
                 f"Consider 0-for-1 add **{_ir_fill_cand['Player']}** "
                 f"({_ir_fill_cand.get('Pos', '')}, {_ir_fill_cand.get('NHL', '')} | "
-                f"{float(_ir_fill_cand.get('WarRoom_Score', 0.0)):.2f} EV) if your IR'd player is out multi-game."
+                f"{float(_ir_fill_cand.get('WarRoom_Score', 0.0)):.2f} EV) — drops are free, so you can drop anytime when your IR player returns."
             )
 
     if rem_adds > 0 and not drop_pool.empty and not actionable_fa.empty:
