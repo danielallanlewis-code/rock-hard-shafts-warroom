@@ -1487,7 +1487,7 @@ def render_war_room(cfg):
     _max_active_bench = int(slot_caps.get("TOTAL_ACTIVE_BENCH", 0)) if isinstance(slot_caps, dict) else 0
     _non_ir_cnt = len(roster_df) - _ir_cnt
     _empty_bench_slots = max(0, _max_active_bench - _non_ir_cnt) if _max_active_bench > 0 else _ir_cnt
-    if rem_adds > 0 and (open_ir > 0 or _empty_bench_slots > 0) and not actionable_fa.empty:
+    if rem_adds > 0 and _empty_bench_slots > 0 and not actionable_fa.empty:
         _ir_fa_pool = actionable_fa.copy()
         _ir_g_cnt = int(
             roster_df.apply(
